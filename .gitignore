@@ -1,0 +1,18 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/
+.DS_Store
+**/build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.env
+debug.keystore
+/my-upload-key.jks
+# The marketing site has its own Git repository and local source archives.
+/sites/
+*.ps1
+*.jks

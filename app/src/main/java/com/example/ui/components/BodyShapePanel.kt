@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.i18n.StudioStrings
 import com.example.model.BodyMeshStyle
+import com.example.model.BodyMorphs
 import com.example.model.BodyProportions
 import com.example.model.BodyShapePreset
 import com.example.model.PosePresets
@@ -79,6 +80,7 @@ fun BodyShapePanel(
     onApplyPreset: (String) -> Unit,
     onSelectMeshStyle: (BodyMeshStyle) -> Unit,
     onProportionsChange: (BodyProportions) -> Unit,
+    onBodyMorphsChange: (BodyMorphs) -> Unit = {},
     onResetBodyShape: () -> Unit,
     onBeginHistory: (String) -> Unit,
     onEndHistory: () -> Unit
@@ -86,6 +88,7 @@ fun BodyShapePanel(
     val ch = uiState.selectedCharacter ?: uiState.characters.firstOrNull() ?: return
     val effectiveStyle = ch.effectiveMeshStyle
     val effectiveProps = ch.effectiveProportions
+    val morphs = ch.bodyMorphs
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Presets, 1 = Sculpt sliders
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,6 +209,50 @@ fun BodyShapePanel(
                     .heightIn(max = 300.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                Surface(
+                    color = StudioSurfaceSolid,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioBorder)
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        ProportionSliderRow(
+                            label = strings.muscleMorph,
+                            value = morphs.muscle,
+                            range = 0f..1f,
+                            testTag = "slider_morph_muscle",
+                            onValueChange = {
+                                onBeginHistory(strings.muscleMorph)
+                                onBodyMorphsChange(morphs.copy(muscle = it))
+                            },
+                            onValueChangeFinished = onEndHistory
+                        )
+                        ProportionSliderRow(
+                            label = strings.weightMorph,
+                            value = morphs.weight,
+                            range = 0f..1f,
+                            testTag = "slider_morph_weight",
+                            onValueChange = {
+                                onBeginHistory(strings.weightMorph)
+                                onBodyMorphsChange(morphs.copy(weight = it))
+                            },
+                            onValueChangeFinished = onEndHistory
+                        )
+                        ProportionSliderRow(
+                            label = strings.skinnyMorph,
+                            value = morphs.skinny,
+                            range = 0f..1f,
+                            testTag = "slider_morph_skinny",
+                            onValueChange = {
+                                onBeginHistory(strings.skinnyMorph)
+                                onBodyMorphsChange(morphs.copy(skinny = it))
+                            },
+                            onValueChangeFinished = onEndHistory
+                        )
+                    }
+                }
                 Surface(
                     color = StudioSurfaceSolid,
                     shape = RoundedCornerShape(10.dp),

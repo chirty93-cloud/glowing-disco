@@ -105,8 +105,8 @@ fun ComposePlaceholder3DDialog(
 @Composable
 fun ComposePlaceholder3DViewer(
     strings: StudioStrings,
-    onClose: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null
 ) {
     var rotationXDeg by remember { mutableFloatStateOf(-22f) }
     var rotationYDeg by remember { mutableFloatStateOf(34f) }

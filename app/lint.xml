@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Adaptive icons live in mipmap-anydpi (minSdk 26+) alongside raster fallbacks in mipmap-*dpi -->
+    <issue id="IconXmlAndPng">
+        <ignore regexp=".*ic_launcher(_round)?\.(xml|png)" />
+    </issue>
+</lint>

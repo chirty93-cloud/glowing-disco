@@ -15,6 +15,9 @@ import kotlin.math.hypot
 class ViewportProjector {
     @Volatile
     var projectScreenToGround: ((Float, Float) -> com.example.model.Vec3)? = null
+
+    @Volatile
+    var requestCapturePng: (((android.graphics.Bitmap?) -> Unit) -> Unit)? = null
 }
 
 @SuppressLint("ClickableViewAccessibility")
@@ -30,7 +33,10 @@ fun PoserGLView(
     onPanCamera: (dx: Float, dy: Float) -> Unit,
     onGizmoDragStart: (axis: Int) -> Unit,
     onGizmoDrag: (axis: Int, dx: Float, dy: Float, viewProj: FloatArray, viewW: Float, viewH: Float) -> Unit,
-    onGizmoDragEnd: () -> Unit
+    onGizmoDragEnd: () -> Unit,
+    onSkeletonDragStart: (entityId: String, jointId: com.example.model.JointId) -> Unit = { _, _ -> },
+    onSkeletonDrag: (entityId: String, jointId: com.example.model.JointId, targetWorldPos: com.example.model.Vec3) -> Unit = { _, _, _ -> },
+    onSkeletonDragEnd: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val renderer = remember { PoserGLRenderer(onInitProgress = onInitProgress) }
@@ -44,14 +50,25 @@ fun PoserGLView(
 
     LaunchedEffect(projector, renderer) {
         projector?.projectScreenToGround = { sx, sy -> renderer.screenToGround(sx, sy) }
+        projector?.requestCapturePng = { cb -> renderer.requestCapture(cb) }
     }
 
     LaunchedEffect(renderSnapshot) {
         renderer.snapshot = renderSnapshot
     }
 
-    DisposableEffect(glView) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(glView, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> glView.onResume()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> glView.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             glView.onPause()
         }
     }
@@ -59,6 +76,10 @@ fun PoserGLView(
     val gestureState = remember {
         object {
             var activeAxis: Int = -1
+            var activeSkeletonEntityId: String? = null
+            var activeSkeletonJoint: com.example.model.JointId? = null
+            var dragPlaneOrigin = com.example.model.Vec3()
+            var dragPlaneNormal = com.example.model.Vec3(0f, 0f, -1f)
             var isTapCandidate: Boolean = false
             var downX = 0f
             var downY = 0f
@@ -82,13 +103,24 @@ fun PoserGLView(
                         gestureState.lastY = event.y
                         gestureState.isTapCandidate = true
                         gestureState.wasTwoFinger = false
+                        gestureState.activeAxis = -1
+                        gestureState.activeSkeletonEntityId = null
+                        gestureState.activeSkeletonJoint = null
 
                         val hit = renderer.pickAt(event.x, event.y, includeGizmo = true)
-                        if (hit is PickHit.GizmoAxis) {
-                            gestureState.activeAxis = hit.axis
-                            onGizmoDragStart(hit.axis)
-                        } else {
-                            gestureState.activeAxis = -1
+                        when (hit) {
+                            is PickHit.SkeletonHandle -> {
+                                gestureState.activeSkeletonEntityId = hit.entityId
+                                gestureState.activeSkeletonJoint = hit.jointId
+                                gestureState.dragPlaneOrigin = hit.worldPos
+                                gestureState.dragPlaneNormal = renderer.getCameraForward()
+                                onSkeletonDragStart(hit.entityId, hit.jointId)
+                            }
+                            is PickHit.GizmoAxis -> {
+                                gestureState.activeAxis = hit.axis
+                                onGizmoDragStart(hit.axis)
+                            }
+                            else -> Unit
                         }
                         true
                     }
@@ -98,6 +130,11 @@ fun PoserGLView(
                             if (gestureState.activeAxis != -1) {
                                 gestureState.activeAxis = -1
                                 onGizmoDragEnd()
+                            }
+                            if (gestureState.activeSkeletonEntityId != null) {
+                                gestureState.activeSkeletonEntityId = null
+                                gestureState.activeSkeletonJoint = null
+                                onSkeletonDragEnd()
                             }
                             gestureState.wasTwoFinger = true
                             val dx = event.getX(0) - event.getX(1)
@@ -136,7 +173,19 @@ fun PoserGLView(
                             if (totalMoved > 12f) {
                                 gestureState.isTapCandidate = false
                             }
-                            if (gestureState.activeAxis != -1) {
+                            val skelEntity = gestureState.activeSkeletonEntityId
+                            val skelJoint = gestureState.activeSkeletonJoint
+                            if (skelEntity != null && skelJoint != null) {
+                                val targetPos = renderer.projectScreenToPlane(
+                                    event.x,
+                                    event.y,
+                                    gestureState.dragPlaneOrigin,
+                                    gestureState.dragPlaneNormal
+                                )
+                                if (targetPos != null) {
+                                    onSkeletonDrag(skelEntity, skelJoint, targetPos)
+                                }
+                            } else if (gestureState.activeAxis != -1) {
                                 val (vw, vh) = renderer.getViewSize()
                                 onGizmoDrag(
                                     gestureState.activeAxis,
@@ -165,7 +214,11 @@ fun PoserGLView(
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (gestureState.activeAxis != -1) {
+                        if (gestureState.activeSkeletonEntityId != null) {
+                            gestureState.activeSkeletonEntityId = null
+                            gestureState.activeSkeletonJoint = null
+                            onSkeletonDragEnd()
+                        } else if (gestureState.activeAxis != -1) {
                             gestureState.activeAxis = -1
                             onGizmoDragEnd()
                         } else if (gestureState.isTapCandidate && event.actionMasked == MotionEvent.ACTION_UP) {

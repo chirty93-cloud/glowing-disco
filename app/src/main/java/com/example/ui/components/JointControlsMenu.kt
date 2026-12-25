@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -33,12 +35,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.i18n.StudioStrings
+import com.example.model.JointConstraints
 import com.example.model.JointId
 import com.example.model.Vec3
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.StudioCyanContainer
 import com.example.ui.theme.StudioSurfaceSolid
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.PoserUiState
@@ -55,7 +60,10 @@ fun JointControlsMenuContent(
     onResetJoint: (JointId) -> Unit,
     onResetAll: () -> Unit,
     onBeginHistory: (String) -> Unit,
-    onEndHistory: () -> Unit
+    onEndHistory: () -> Unit,
+    onMirrorPose: () -> Unit = {},
+    onSnapToFloor: () -> Unit = {},
+    onToggleConstraints: () -> Unit = {}
 ) {
     val ch = uiState.selectedCharacter ?: return
 
@@ -73,21 +81,28 @@ fun JointControlsMenuContent(
 
     val groupJoints = when (activeGroup) {
         LimbGroup.ARMS -> listOf(
+            JointId.L_SHOULDER,
             JointId.L_UPPER_ARM,
             JointId.L_FOREARM,
+            JointId.L_HAND,
+            JointId.R_SHOULDER,
             JointId.R_UPPER_ARM,
-            JointId.R_FOREARM
+            JointId.R_FOREARM,
+            JointId.R_HAND
         )
         LimbGroup.LEGS -> listOf(
             JointId.L_THIGH,
             JointId.L_SHIN,
+            JointId.L_FOOT,
             JointId.R_THIGH,
-            JointId.R_SHIN
+            JointId.R_SHIN,
+            JointId.R_FOOT
         )
         LimbGroup.TORSO -> listOf(
             JointId.PELVIS,
             JointId.SPINE,
             JointId.CHEST,
+            JointId.NECK,
             JointId.HEAD
         )
     }
@@ -98,6 +113,8 @@ fun JointControlsMenuContent(
     }
 
     val currentEuler = ch.jointRotations[activeJoint] ?: Vec3()
+    val enforce = uiState.enforceJointConstraints
+    val activeLimit = JointConstraints.limitFor(activeJoint, enforce)
 
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -176,6 +193,32 @@ fun JointControlsMenuContent(
             }
         }
 
+        // Anatomical Limit Toggle
+        FilterChip(
+            selected = enforce,
+            onClick = onToggleConstraints,
+            label = {
+                Text(
+                    text = strings.anatomicalLimits,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (enforce) StudioCyan else TextSecondary
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = StudioCyanContainer,
+                containerColor = StudioSurfaceSolid
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = enforce,
+                borderColor = StudioBorder,
+                selectedBorderColor = StudioCyan
+            ),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("toggle_joint_constraints")
+        )
+
         // X / Y / Z Rotation Sliders
         Surface(
             color = StudioSurfaceSolid,
@@ -186,14 +229,28 @@ fun JointControlsMenuContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.padding(10.dp)
             ) {
-                Text(
-                    text = activeJoint.label,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = StudioCyan
-                )
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = activeJoint.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioCyan
+                    )
+                    if (enforce && activeLimit.isNearLimit(currentEuler)) {
+                        Text(
+                            text = strings.atLimit,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioAmber
+                        )
+                    }
+                }
                 JointAngleSliderRow(
                     axis = "X",
                     valueDeg = currentEuler.x,
+                    range = JointConstraints.axisRange(activeJoint, 0, enforce),
                     testTag = "slider_joint_x",
                     onValueChange = {
                         onBeginHistory("Joint: ${activeJoint.label}")
@@ -204,6 +261,7 @@ fun JointControlsMenuContent(
                 JointAngleSliderRow(
                     axis = "Y",
                     valueDeg = currentEuler.y,
+                    range = JointConstraints.axisRange(activeJoint, 1, enforce),
                     testTag = "slider_joint_y",
                     onValueChange = {
                         onBeginHistory("Joint: ${activeJoint.label}")
@@ -214,6 +272,7 @@ fun JointControlsMenuContent(
                 JointAngleSliderRow(
                     axis = "Z",
                     valueDeg = currentEuler.z,
+                    range = JointConstraints.axisRange(activeJoint, 2, enforce),
                     testTag = "slider_joint_z",
                     onValueChange = {
                         onBeginHistory("Joint: ${activeJoint.label}")
@@ -251,6 +310,33 @@ fun JointControlsMenuContent(
                 Text(strings.resetPose, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
             }
         }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedButton(
+                onClick = onMirrorPose,
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("joint_mirror_pose_button")
+            ) {
+                Text(strings.mirrorPose, style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+            }
+            OutlinedButton(
+                onClick = onSnapToFloor,
+                border = BorderStroke(1.dp, StudioBorder),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("joint_snap_floor_button")
+            ) {
+                Text(strings.snapToFloor, style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+            }
+        }
     }
 }
 
@@ -258,37 +344,46 @@ fun JointControlsMenuContent(
 private fun JointAngleSliderRow(
     axis: String,
     valueDeg: Float,
+    range: ClosedFloatingPointRange<Float>,
     testTag: String,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = axis,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary,
+                modifier = Modifier.padding(end = 6.dp)
+            )
+            Slider(
+                value = valueDeg.coerceIn(range.start, range.endInclusive),
+                onValueChange = onValueChange,
+                onValueChangeFinished = onValueChangeFinished,
+                valueRange = range,
+                colors = SliderDefaults.colors(
+                    thumbColor = StudioCyan,
+                    activeTrackColor = StudioCyan
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(testTag)
+            )
+            Text(
+                text = "${valueDeg.roundToInt()}°",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+        }
         Text(
-            text = axis,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
-            modifier = Modifier.padding(end = 6.dp)
-        )
-        Slider(
-            value = valueDeg.coerceIn(-180f, 180f),
-            onValueChange = onValueChange,
-            onValueChangeFinished = onValueChangeFinished,
-            valueRange = -180f..180f,
-            colors = SliderDefaults.colors(
-                thumbColor = StudioCyan,
-                activeTrackColor = StudioCyan
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .testTag(testTag)
-        )
-        Text(
-            text = "${valueDeg.roundToInt()}°",
+            text = "${range.start.roundToInt()}° .. ${range.endInclusive.roundToInt()}°",
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary
+            color = TextMuted,
+            modifier = Modifier.padding(start = 16.dp)
         )
     }
 }

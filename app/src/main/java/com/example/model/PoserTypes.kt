@@ -48,7 +48,8 @@ enum class SideMenu {
     MATERIAL_MENU,
     HAIR_MENU,
     JOINT_MENU,
-    IMPORT_MODEL_MENU
+    IMPORT_MODEL_MENU,
+    SCENES_MENU
 }
 
 enum class BodyMeshStyle(val key: String) {
@@ -100,46 +101,148 @@ data class BodyShapePreset(
 enum class CharacterType(
     val key: String,
     val assetPath: String,
-    val proportions: BodyProportions
+    val proportions: BodyProportions,
+    val defaultMeshStyle: BodyMeshStyle = BodyMeshStyle.SCULPTED,
+    val isAnime: Boolean = false,
+    val defaultHair: HairStyle = HairStyle.MIKU,
+    val defaultSkinColor: RgbColor = RgbColor(0.95f, 0.85f, 0.79f),
+    val defaultHairColor: RgbColor = RgbColor(0.24f, 0.72f, 0.80f),
+    val wasmAssetName: String = ""
 ) {
-    ANIME_KYO_FEMALE(
-        key = "anime_kyo_female",
-        assetPath = "imgs/character_models/anime_kyo_female.jpg",
-        proportions = BodyProportions(0.95f, 0.86f, 0.92f, 1.14f, 0.84f, 0.88f)
-    ),
-    ANIME_KYO_MALE(
-        key = "anime_kyo_male",
-        assetPath = "imgs/character_models/anime_kyo_male.jpg",
-        proportions = BodyProportions(1.02f, 1.04f, 0.92f, 1.10f, 0.94f, 0.96f)
-    ),
     FEMALE_NEW(
         key = "female_new",
         assetPath = "imgs/character_models/female_new.jpg",
-        proportions = BodyProportions(0.98f, 0.90f, 0.98f, 0.96f, 0.88f, 0.92f)
+        proportions = BodyProportions(0.98f, 0.88f, 1.00f, 0.94f, 0.88f, 0.92f),
+        defaultMeshStyle = BodyMeshStyle.SCULPTED,
+        isAnime = false,
+        defaultHair = HairStyle.ALICE,
+        defaultSkinColor = RgbColor(0.95f, 0.84f, 0.78f),
+        defaultHairColor = RgbColor(0.36f, 0.24f, 0.18f),
+        wasmAssetName = "female_new / woman_new"
     ),
     MAN(
         key = "man",
         assetPath = "imgs/character_models/man.jpg",
-        proportions = BodyProportions(1.08f, 1.16f, 0.96f, 0.96f, 1.06f, 1.04f)
+        proportions = BodyProportions(1.06f, 1.14f, 0.94f, 0.93f, 1.04f, 1.04f),
+        defaultMeshStyle = BodyMeshStyle.SCULPTED,
+        isAnime = false,
+        defaultHair = HairStyle.YSL,
+        defaultSkinColor = RgbColor(0.90f, 0.77f, 0.69f),
+        defaultHairColor = RgbColor(0.18f, 0.16f, 0.15f),
+        wasmAssetName = "man / man_new"
     ),
-    FEMALE_1_7(
-        key = "female_1_7",
-        assetPath = "imgs/character_models/1_7_female.jpg",
-        proportions = BodyProportions(1.04f, 0.88f, 0.96f, 0.90f, 0.86f, 0.90f)
+    FEMALE_1_8(
+        key = "female_1_8",
+        assetPath = "imgs/character_models/female_1_8.jpg",
+        proportions = BodyProportions(1.08f, 0.86f, 0.96f, 0.84f, 0.84f, 0.90f),
+        defaultMeshStyle = BodyMeshStyle.SCULPTED,
+        isAnime = false,
+        defaultHair = HairStyle.SJWL,
+        defaultSkinColor = RgbColor(0.96f, 0.87f, 0.81f),
+        defaultHairColor = RgbColor(0.28f, 0.20f, 0.17f),
+        wasmAssetName = "female_1_8"
+    ),
+    HERO(
+        key = "hero",
+        assetPath = "imgs/character_models/hero.jpg",
+        proportions = BodyProportions(1.12f, 1.28f, 0.96f, 0.88f, 1.22f, 1.18f),
+        defaultMeshStyle = BodyMeshStyle.SCULPTED,
+        isAnime = false,
+        defaultHair = HairStyle.ARCHER,
+        defaultSkinColor = RgbColor(0.87f, 0.73f, 0.64f),
+        defaultHairColor = RgbColor(0.14f, 0.15f, 0.18f),
+        wasmAssetName = "hero"
+    ),
+    AIKO(
+        key = "aiko",
+        assetPath = "imgs/character_models/aiko.jpg",
+        proportions = BodyProportions(0.95f, 0.84f, 0.92f, 1.10f, 0.82f, 0.88f),
+        defaultMeshStyle = BodyMeshStyle.ORGANIC,
+        isAnime = true,
+        defaultHair = HairStyle.MIKU,
+        defaultSkinColor = RgbColor(0.98f, 0.89f, 0.85f),
+        defaultHairColor = RgbColor(0.24f, 0.76f, 0.82f),
+        wasmAssetName = "aiko"
     ),
     ANIME_GIRL(
         key = "anime_girl",
         assetPath = "imgs/character_models/anime_girl.jpg",
-        proportions = BodyProportions(0.88f, 0.82f, 0.86f, 1.24f, 0.80f, 0.84f)
+        proportions = BodyProportions(0.90f, 0.80f, 0.86f, 1.20f, 0.78f, 0.84f),
+        defaultMeshStyle = BodyMeshStyle.ORGANIC,
+        isAnime = true,
+        defaultHair = HairStyle.GZYM,
+        defaultSkinColor = RgbColor(0.99f, 0.90f, 0.86f),
+        defaultHairColor = RgbColor(0.90f, 0.44f, 0.56f),
+        wasmAssetName = "anime_girl"
+    ),
+    CHIBI_FEMALE(
+        key = "chibi_female",
+        assetPath = "imgs/character_models/chibi_female.jpg",
+        proportions = BodyProportions(0.72f, 0.88f, 0.94f, 1.48f, 0.90f, 0.92f),
+        defaultMeshStyle = BodyMeshStyle.ORGANIC,
+        isAnime = true,
+        defaultHair = HairStyle.REM,
+        defaultSkinColor = RgbColor(0.98f, 0.89f, 0.84f),
+        defaultHairColor = RgbColor(0.38f, 0.62f, 0.94f),
+        wasmAssetName = "chibi_female"
+    ),
+    CHIBI_MALE(
+        key = "chibi_male",
+        assetPath = "imgs/character_models/chibi_male.jpg",
+        proportions = BodyProportions(0.74f, 0.96f, 0.90f, 1.44f, 0.94f, 0.94f),
+        defaultMeshStyle = BodyMeshStyle.ORGANIC,
+        isAnime = true,
+        defaultHair = HairStyle.NARUTO,
+        defaultSkinColor = RgbColor(0.95f, 0.83f, 0.75f),
+        defaultHairColor = RgbColor(0.94f, 0.74f, 0.24f),
+        wasmAssetName = "chibi_male"
+    ),
+    ANIME_KYO_FEMALE(
+        key = "anime_kyo_female",
+        assetPath = "imgs/character_models/anime_kyo_female.jpg",
+        proportions = BodyProportions(0.95f, 0.86f, 0.92f, 1.14f, 0.84f, 0.88f),
+        defaultMeshStyle = BodyMeshStyle.ORGANIC,
+        isAnime = true,
+        defaultHair = HairStyle.MIKU,
+        defaultSkinColor = RgbColor(0.97f, 0.88f, 0.83f),
+        defaultHairColor = RgbColor(0.24f, 0.76f, 0.82f),
+        wasmAssetName = "anime_kyo_female"
+    ),
+    ANIME_KYO_MALE(
+        key = "anime_kyo_male",
+        assetPath = "imgs/character_models/anime_kyo_male.jpg",
+        proportions = BodyProportions(1.02f, 1.04f, 0.92f, 1.10f, 0.94f, 0.96f),
+        defaultMeshStyle = BodyMeshStyle.ORGANIC,
+        isAnime = true,
+        defaultHair = HairStyle.NARUTO,
+        defaultSkinColor = RgbColor(0.94f, 0.82f, 0.74f),
+        defaultHairColor = RgbColor(0.24f, 0.28f, 0.42f),
+        wasmAssetName = "anime_kyo_male"
+    ),
+    FEMALE_1_7(
+        key = "female_1_7",
+        assetPath = "imgs/character_models/1_7_female.jpg",
+        proportions = BodyProportions(1.04f, 0.88f, 0.96f, 0.90f, 0.86f, 0.90f),
+        defaultMeshStyle = BodyMeshStyle.SCULPTED,
+        isAnime = false,
+        defaultHair = HairStyle.MIO,
+        defaultSkinColor = RgbColor(0.95f, 0.85f, 0.80f),
+        defaultHairColor = RgbColor(0.20f, 0.18f, 0.24f),
+        wasmAssetName = "female_1_7"
     );
 
     fun label(s: StudioStrings): String = when (this) {
-        ANIME_KYO_FEMALE -> s.animeGirl16
-        ANIME_KYO_MALE -> s.animeBoy16
         FEMALE_NEW -> s.woman
         MAN -> s.man
-        FEMALE_1_7 -> s.woman17
+        FEMALE_1_8 -> s.woman18
+        HERO -> s.heroModel
+        AIKO -> s.aikoModel
         ANIME_GIRL -> s.girl15
+        CHIBI_FEMALE -> s.chibiFemale
+        CHIBI_MALE -> s.chibiMale
+        ANIME_KYO_FEMALE -> s.animeGirl16
+        ANIME_KYO_MALE -> s.animeBoy16
+        FEMALE_1_7 -> s.woman17
     }
 }
 

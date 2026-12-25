@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.ButtonDefaults
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.engine.ImportedMeshAsset
 import com.example.engine.ModelFormat
+import com.example.engine.SkeletonSource
 import com.example.i18n.StudioStrings
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
@@ -66,6 +68,7 @@ fun ImportModelPanel(
     uiState: PoserUiState,
     strings: StudioStrings,
     onImportUri: (android.content.Context, android.net.Uri) -> Unit,
+    onSetAsMainModel: (String) -> Unit,
     onAddImportedProp: (String) -> Unit,
     onRemoveImportedAsset: (String) -> Unit,
     onClearError: () -> Unit,
@@ -80,7 +83,9 @@ fun ImportModelPanel(
         }
     }
 
-    val assets = uiState.importedMeshes.values.toList()
+    val assets = uiState.importedMeshes.values
+        .sortedWith(compareByDescending<ImportedMeshAsset> { it.isBundled }.thenBy { it.name.lowercase() })
+    val activeMainMeshId = (uiState.selectedCharacter ?: uiState.characters.firstOrNull())?.customMeshId
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -223,7 +228,7 @@ fun ImportModelPanel(
                         modifier = Modifier.size(26.dp)
                     )
                     Text(
-                        text = strings.noImportedModels,
+                        text = strings.workingDirHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -234,14 +239,16 @@ fun ImportModelPanel(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 240.dp)
+                    .heightIn(max = 260.dp)
                     .testTag("imported_models_list")
             ) {
                 items(assets, key = { it.id }) { asset ->
                     ImportedAssetCard(
                         asset = asset,
+                        isActiveMain = activeMainMeshId == asset.id,
                         strings = strings,
-                        onPlace = { onAddImportedProp(asset.id) },
+                        onSetAsMain = { onSetAsMainModel(asset.id) },
+                        onPlaceProp = { onAddImportedProp(asset.id) },
                         onDelete = { onRemoveImportedAsset(asset.id) }
                     )
                 }
@@ -272,15 +279,17 @@ private fun FormatPill(
 @Composable
 private fun ImportedAssetCard(
     asset: ImportedMeshAsset,
+    isActiveMain: Boolean,
     strings: StudioStrings,
-    onPlace: () -> Unit,
+    onSetAsMain: () -> Unit,
+    onPlaceProp: () -> Unit,
     onDelete: () -> Unit
 ) {
     val badgeColor = if (asset.format == ModelFormat.GLB) StudioCyan else StudioAmber
     Surface(
-        color = StudioSurfaceSolid,
+        color = if (isActiveMain) StudioCyanContainer else StudioSurfaceSolid,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, StudioBorder),
+        border = BorderStroke(1.dp, if (isActiveMain) StudioCyan else StudioBorder),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("imported_asset_card_${asset.id}")
@@ -295,6 +304,17 @@ private fun ImportedAssetCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 FormatPill(text = asset.format.badge, accent = badgeColor)
+                val isEmbeddedRig = asset.skeletonSource == SkeletonSource.EMBEDDED
+                FormatPill(
+                    text = if (isEmbeddedRig) strings.embeddedRigBadge else strings.autoRigBadge,
+                    accent = if (isEmbeddedRig) StudioCyan else StudioAmber
+                )
+                if (asset.isBundled) {
+                    FormatPill(text = strings.preparedBadge, accent = StudioCyan)
+                }
+                if (isActiveMain) {
+                    FormatPill(text = strings.activeMainBadge, accent = StudioAmber)
+                }
                 Text(
                     text = asset.name,
                     style = MaterialTheme.typography.bodySmall,
@@ -320,42 +340,77 @@ private fun ImportedAssetCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedButton(
-                    onClick = onPlace,
+                    onClick = onSetAsMain,
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, StudioCyan),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = StudioCyanContainer,
+                        contentColor = StudioCyan
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.25f)
+                        .height(36.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("set_main_${asset.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Person,
+                        contentDescription = strings.setAsMainModel,
+                        tint = StudioCyan,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = strings.setAsMainModel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onPlaceProp,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, StudioBorder),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(0.85f)
                         .height(36.dp)
                         .minimumInteractiveComponentSize()
                         .testTag("place_imported_${asset.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AddCircleOutline,
-                        contentDescription = strings.addToStage,
-                        tint = StudioCyan,
-                        modifier = Modifier.size(15.dp)
+                        contentDescription = strings.placeAsProp,
+                        tint = TextPrimary,
+                        modifier = Modifier.size(14.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
-                        text = strings.addToStage,
+                        text = strings.placeAsProp,
                         style = MaterialTheme.typography.labelSmall,
-                        color = StudioCyan
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("delete_imported_${asset.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = strings.remove,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (!asset.isBundled) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("delete_imported_${asset.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = strings.remove,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

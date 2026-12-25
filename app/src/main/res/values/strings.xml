@@ -26,4 +26,10 @@
     <string name="cd_body_shape">Body mesh shape presets</string>
     <string name="cd_camera_controls">Camera controls panel</string>
     <string name="cd_import_model">Import FBX or GLB model</string>
+    <string name="cd_skeleton_drag">Skeleton drag tool</string>
+    <string name="cd_pose_rig">Pose imported model skeleton</string>
+    <string name="cd_scenes">Saved scenes panel</string>
+    <string name="cd_rename_scene">Rename scene</string>
+    <string name="cd_delete_scene">Delete scene</string>
+    <string name="cd_load_scene">Load scene</string>
 </resources>

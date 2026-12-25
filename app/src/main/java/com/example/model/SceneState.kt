@@ -1,5 +1,7 @@
 package com.example.model
 
+import com.example.i18n.StudioStrings
+
 data class Vec3(
     val x: Float = 0f,
     val y: Float = 0f,
@@ -60,15 +62,97 @@ data class HandFingerState(
     val spread: Float = 0.15f
 )
 
+data class BodyMorphs(
+    val muscle: Float = 0.0f, // 0..1
+    val weight: Float = 0.0f, // 0..1 (fuller/curvier)
+    val skinny: Float = 0.0f  // 0..1 (lean/slender)
+)
+
+data class PbrMaterial(
+    val roughness: Float = 0.62f, // 0.08..1.0
+    val metallic: Float = 0.0f    // 0.0..1.0
+)
+
+enum class SceneLightType(val label: String) {
+    DIRECTIONAL("Sun"),
+    POINT("Point"),
+    SPOT("Spot")
+}
+
+data class ExtraLightEntity(
+    val id: String,
+    val name: String,
+    val type: SceneLightType = SceneLightType.POINT,
+    val position: Vec3 = Vec3(-1.4f, 1.8f, 1.2f),
+    val color: RgbColor = RgbColor(0.55f, 0.78f, 1.0f),
+    val intensity: Float = 0.9f,
+    val radius: Float = 4.2f,
+    val enabled: Boolean = true
+)
+
+enum class TimeOfDayPreset(
+    val label: String,
+    val azimuthDeg: Float,
+    val elevationDeg: Float,
+    val brightness: Float,
+    val giStrength: Float,
+    val colorTempK: Float,
+    val horizonRgb: RgbColor,
+    val zenithRgb: RgbColor,
+    val groundRgb: RgbColor
+) {
+    STUDIO(
+        label = "Studio",
+        azimuthDeg = 42f, elevationDeg = 52f, brightness = 0.90f, giStrength = 0.50f, colorTempK = 6500f,
+        horizonRgb = RgbColor(0.68f, 0.78f, 0.88f),
+        zenithRgb = RgbColor(0.22f, 0.40f, 0.64f),
+        groundRgb = RgbColor(0.24f, 0.27f, 0.33f)
+    ),
+    DAWN(
+        label = "Dawn",
+        azimuthDeg = -72f, elevationDeg = 16f, brightness = 0.82f, giStrength = 0.42f, colorTempK = 3400f,
+        horizonRgb = RgbColor(0.95f, 0.64f, 0.52f),
+        zenithRgb = RgbColor(0.28f, 0.34f, 0.58f),
+        groundRgb = RgbColor(0.26f, 0.20f, 0.22f)
+    ),
+    NOON(
+        label = "Noon",
+        azimuthDeg = 18f, elevationDeg = 76f, brightness = 1.12f, giStrength = 0.62f, colorTempK = 5800f,
+        horizonRgb = RgbColor(0.76f, 0.86f, 0.96f),
+        zenithRgb = RgbColor(0.18f, 0.46f, 0.82f),
+        groundRgb = RgbColor(0.30f, 0.32f, 0.34f)
+    ),
+    DUSK(
+        label = "Dusk",
+        azimuthDeg = 78f, elevationDeg = 14f, brightness = 0.78f, giStrength = 0.36f, colorTempK = 2700f,
+        horizonRgb = RgbColor(0.92f, 0.48f, 0.30f),
+        zenithRgb = RgbColor(0.18f, 0.20f, 0.42f),
+        groundRgb = RgbColor(0.20f, 0.14f, 0.16f)
+    ),
+    MIDNIGHT(
+        label = "Midnight",
+        azimuthDeg = -35f, elevationDeg = 46f, brightness = 0.42f, giStrength = 0.22f, colorTempK = 9200f,
+        horizonRgb = RgbColor(0.14f, 0.20f, 0.34f),
+        zenithRgb = RgbColor(0.04f, 0.06f, 0.14f),
+        groundRgb = RgbColor(0.07f, 0.08f, 0.12f)
+    )
+}
+
+data class SavedCameraView(
+    val id: String,
+    val name: String,
+    val camera: CameraSettings
+)
+
 data class CharacterEntity(
     val id: String,
-    val type: CharacterType = CharacterType.ANIME_KYO_FEMALE,
+    val type: CharacterType = CharacterType.FEMALE_NEW,
     val position: Vec3 = Vec3(0f, 0f, 0f),
     val rotationEuler: Vec3 = Vec3(0f, 0f, 0f),
     val scale: Float = 1.0f,
     val bodyColor: RgbColor = RgbColor(0.95f, 0.86f, 0.82f),
-    val hairStyle: HairStyle = HairStyle.MIKU,
-    val hairColor: RgbColor = RgbColor(0.28f, 0.72f, 0.78f),
+    val hairStyle: HairStyle = HairStyle.ALICE,
+    val hairColor: RgbColor = RgbColor(0.36f, 0.24f, 0.18f),
     val locked: Boolean = false,
     val pelvisOffsetY: Float = 0f,
     val jointRotations: Map<JointId, Vec3> = emptyMap(),
@@ -76,17 +160,41 @@ data class CharacterEntity(
     val rightHand: HandFingerState = HandFingerState(),
     val bodyShapePresetId: String? = null,
     val bodyMeshStyleOverride: BodyMeshStyle? = null,
-    val bodyProportionsOverride: BodyProportions? = null
+    val bodyProportionsOverride: BodyProportions? = null,
+    val bodyMorphs: BodyMorphs = BodyMorphs(),
+    val material: PbrMaterial = PbrMaterial(),
+    val customMeshId: String? = null,
+    val customName: String? = null
 ) {
+    val isCustomMainModel: Boolean
+        get() = customMeshId != null
+
+    fun displayName(strings: StudioStrings): String = customName ?: type.label(strings)
+
     val effectiveMeshStyle: BodyMeshStyle
         get() = bodyMeshStyleOverride
             ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.meshStyle
-            ?: BodyMeshStyle.ORGANIC
+            ?: type.defaultMeshStyle
 
     val effectiveProportions: BodyProportions
-        get() = bodyProportionsOverride
-            ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.proportions
-            ?: type.proportions
+        get() {
+            val base = bodyProportionsOverride
+                ?: PosePresets.bodyShapePresetById(bodyShapePresetId)?.proportions
+                ?: type.proportions
+            val m = bodyMorphs
+            val bulkFactor = 1f + m.muscle * 0.26f + m.weight * 0.34f - m.skinny * 0.24f
+            val shoulderFactor = 1f + m.muscle * 0.18f + m.weight * 0.12f - m.skinny * 0.12f
+            val hipFactor = 1f + m.weight * 0.24f + m.muscle * 0.05f - m.skinny * 0.12f
+            val depthFactor = 1f + m.muscle * 0.14f + m.weight * 0.28f - m.skinny * 0.16f
+            return BodyProportions(
+                heightScale = base.heightScale,
+                shoulderWidth = (base.shoulderWidth * shoulderFactor).coerceIn(0.65f, 1.55f),
+                hipWidth = (base.hipWidth * hipFactor).coerceIn(0.65f, 1.50f),
+                headScale = base.headScale,
+                limbThickness = (base.limbThickness * bulkFactor).coerceIn(0.58f, 1.55f),
+                chestDepth = (base.chestDepth * depthFactor).coerceIn(0.65f, 1.50f)
+            )
+        }
 }
 
 data class PropEntity(
@@ -96,6 +204,7 @@ data class PropEntity(
     val rotationEuler: Vec3 = Vec3(0f, 0f, 0f),
     val scale: Vec3 = Vec3(1f, 1f, 1f),
     val color: RgbColor = RgbColor(0.78f, 0.82f, 0.88f),
+    val material: PbrMaterial = PbrMaterial(roughness = 0.50f, metallic = 0.08f),
     val locked: Boolean = false,
     val customMeshId: String? = null,
     val customName: String? = null
@@ -104,9 +213,23 @@ data class PropEntity(
 data class LightSettings(
     val azimuthDeg: Float = 42f,
     val elevationDeg: Float = 52f,
-    val brightness: Float = 0.85f,
-    val giStrength: Float = 0.45f,
-    val colorTemperatureK: Float = 6500f
+    val brightness: Float = 0.90f,
+    val giStrength: Float = 0.50f,
+    val colorTemperatureK: Float = 6500f,
+    val timeOfDay: TimeOfDayPreset = TimeOfDayPreset.STUDIO,
+    val showShadows: Boolean = true,
+    val extraLights: List<ExtraLightEntity> = listOf(
+        ExtraLightEntity(
+            id = "rim_cool",
+            name = "Rim Light",
+            type = SceneLightType.POINT,
+            position = Vec3(-1.8f, 2.0f, -1.6f),
+            color = RgbColor(0.45f, 0.72f, 1.0f),
+            intensity = 0.65f,
+            radius = 5.5f,
+            enabled = true
+        )
+    )
 )
 
 data class SavedStance(

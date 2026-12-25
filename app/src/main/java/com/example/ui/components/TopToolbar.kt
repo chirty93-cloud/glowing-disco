@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenWith
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
@@ -61,8 +63,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.i18n.AppLanguage
 import com.example.i18n.StudioStrings
@@ -100,7 +104,13 @@ fun TopToolbar(
     onDuplicate: () -> Unit,
     onRemove: () -> Unit,
     onTogglePlaceholder3D: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleSkeletonDrag: () -> Unit = {},
+    onConvertPropToMain: (String) -> Unit = {},
+    onSaveScene: () -> Unit = {},
+    onLoadScene: () -> Unit = {},
+    onExportPng: () -> Unit = {},
+    onToggleShadows: () -> Unit = {}
 ) {
     val isLocked = uiState.selectedCharacter?.locked == true || uiState.selectedProp?.locked == true
     val isRotateMode = uiState.manipulatorMode == ManipulatorMode.ROTATE
@@ -112,8 +122,17 @@ fun TopToolbar(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Add & Import group
-        ToolbarGroup {
+        // Scene group: Scenes, Add, Import, Preview
+        ToolbarGroup(label = strings.groupScene) {
+            ToolButtonItem(
+                icon = Icons.Filled.FolderOpen,
+                label = strings.scenes,
+                contentDesc = stringResource(R.string.cd_scenes),
+                active = uiState.sideMenu == SideMenu.SCENES_MENU,
+                testTag = "tool_scenes_button",
+                onClick = { onToggleMenu(SideMenu.SCENES_MENU) }
+            )
+            ToolDivider()
             ToolButtonItem(
                 icon = Icons.Filled.Add,
                 label = strings.add,
@@ -131,10 +150,7 @@ fun TopToolbar(
                 testTag = "tool_import_button",
                 onClick = { onToggleMenu(SideMenu.IMPORT_MODEL_MENU) }
             )
-        }
-
-        // Preview group
-        ToolbarGroup {
+            ToolDivider()
             ToolButtonItem(
                 icon = Icons.Filled.CameraAlt,
                 label = strings.preview,
@@ -144,8 +160,8 @@ fun TopToolbar(
             )
         }
 
-        // Undo / Redo group
-        ToolbarGroup {
+        // Edit group: Undo & Redo
+        ToolbarGroup(label = strings.groupEdit) {
             ToolButtonItem(
                 icon = Icons.AutoMirrored.Filled.Undo,
                 label = strings.undo,
@@ -167,62 +183,58 @@ fun TopToolbar(
             )
         }
 
-        // Toggle Settings dropdown
-        ToolbarGroup {
-            var toggleExpanded by remember { mutableStateOf(false) }
-            Box {
-                ToolButtonItem(
-                    icon = Icons.Filled.Settings,
-                    label = strings.toggle,
-                    contentDesc = stringResource(R.string.cd_toggle_settings),
-                    active = toggleExpanded,
-                    testTag = "tool_toggle_button",
-                    onClick = { toggleExpanded = true }
-                )
-                DropdownMenu(
-                    expanded = toggleExpanded,
-                    onDismissRequest = { toggleExpanded = false },
-                    modifier = Modifier.background(StudioSurfaceSolid)
-                ) {
-                    ToggleCheckMenuItem(
-                        label = strings.groundGuideLines,
-                        checked = uiState.showGrid,
-                        testTag = "menu_toggle_grid",
-                        onClick = { onToggleGrid(); toggleExpanded = false }
-                    )
-                    ToggleCheckMenuItem(
-                        label = strings.sky,
-                        checked = uiState.showSky,
-                        testTag = "menu_toggle_sky",
-                        onClick = { onToggleSky(); toggleExpanded = false }
-                    )
-                    ToggleCheckMenuItem(
-                        label = strings.sportswear,
-                        checked = uiState.showSportswear,
-                        testTag = "menu_toggle_sportswear",
-                        onClick = { onToggleSportswear(); toggleExpanded = false }
-                    )
-                    HorizontalDivider(color = StudioBorder)
-                    Text(
-                        text = strings.language,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                    AppLanguage.entries.forEach { lang ->
-                        ToggleCheckMenuItem(
-                            label = lang.displayName,
-                            checked = uiState.language == lang,
-                            testTag = "menu_lang_${lang.code}",
-                            onClick = { onChangeLanguage(lang); toggleExpanded = false }
-                        )
-                    }
-                }
-            }
+        // Pose group: Skeleton Drag, Presets, Body Shape, Hands, Props Drawer
+        ToolbarGroup(label = strings.groupPose) {
+            val hasRiggedChar = uiState.characters.isNotEmpty()
+            ToolButtonItem(
+                icon = Icons.Filled.Timeline,
+                label = strings.skeletonDrag,
+                contentDesc = stringResource(R.string.cd_skeleton_drag),
+                active = uiState.skeletonDragMode,
+                enabled = hasRiggedChar,
+                testTag = "tool_skeleton_drag_button",
+                onClick = onToggleSkeletonDrag
+            )
+            ToolDivider()
+            ToolButtonItem(
+                icon = Icons.Filled.AccessibilityNew,
+                label = strings.preset,
+                contentDesc = stringResource(R.string.cd_quick_poses),
+                active = uiState.sideMenu == SideMenu.POSE_PRESET_MENU,
+                testTag = "tool_quick_poses_button",
+                onClick = { onToggleMenu(SideMenu.POSE_PRESET_MENU) }
+            )
+            ToolDivider()
+            ToolButtonItem(
+                icon = Icons.Filled.Person,
+                label = strings.bodyShape,
+                contentDesc = stringResource(R.string.cd_body_shape),
+                active = uiState.sideMenu == SideMenu.BODY_SHAPE_MENU,
+                testTag = "tool_body_shape_shortcut_button",
+                onClick = { onToggleMenu(SideMenu.BODY_SHAPE_MENU) }
+            )
+            ToolDivider()
+            ToolButtonItem(
+                icon = Icons.Filled.BackHand,
+                label = strings.hand,
+                contentDesc = stringResource(R.string.cd_hand_poses),
+                active = uiState.sideMenu == SideMenu.HAND_MENU,
+                testTag = "tool_hands_shortcut_button",
+                onClick = { onToggleMenu(SideMenu.HAND_MENU) }
+            )
+            ToolDivider()
+            ToolButtonItem(
+                icon = Icons.Filled.Chair,
+                label = strings.propsDrawer,
+                contentDesc = stringResource(R.string.cd_props),
+                active = uiState.sideMenu == SideMenu.PROPS_MENU,
+                testTag = "tool_props_button",
+                onClick = { onToggleMenu(SideMenu.PROPS_MENU) }
+            )
         }
 
-        // View Settings dropdown & Camera Control Panel button
-        ToolbarGroup {
+        // Stage group: View presets, Camera controls, Lighting, Studio Settings dropdown
+        ToolbarGroup(label = strings.groupStage) {
             var viewExpanded by remember { mutableStateOf(false) }
             Box {
                 ToolButtonItem(
@@ -276,45 +288,6 @@ fun TopToolbar(
                 testTag = "tool_camera_button",
                 onClick = { onToggleMenu(SideMenu.CAMERA_MENU) }
             )
-        }
-
-        // Quick Poses, Body Shapes, Hands, Props & Scene Lighting direct studio shortcuts
-        ToolbarGroup {
-            ToolButtonItem(
-                icon = Icons.Filled.AccessibilityNew,
-                label = strings.preset,
-                contentDesc = stringResource(R.string.cd_quick_poses),
-                active = uiState.sideMenu == SideMenu.POSE_PRESET_MENU,
-                testTag = "tool_quick_poses_button",
-                onClick = { onToggleMenu(SideMenu.POSE_PRESET_MENU) }
-            )
-            ToolDivider()
-            ToolButtonItem(
-                icon = Icons.Filled.Person,
-                label = strings.bodyShape,
-                contentDesc = stringResource(R.string.cd_body_shape),
-                active = uiState.sideMenu == SideMenu.BODY_SHAPE_MENU,
-                testTag = "tool_body_shape_shortcut_button",
-                onClick = { onToggleMenu(SideMenu.BODY_SHAPE_MENU) }
-            )
-            ToolDivider()
-            ToolButtonItem(
-                icon = Icons.Filled.BackHand,
-                label = strings.hand,
-                contentDesc = stringResource(R.string.cd_hand_poses),
-                active = uiState.sideMenu == SideMenu.HAND_MENU,
-                testTag = "tool_hands_shortcut_button",
-                onClick = { onToggleMenu(SideMenu.HAND_MENU) }
-            )
-            ToolDivider()
-            ToolButtonItem(
-                icon = Icons.Filled.Chair,
-                label = strings.propsDrawer,
-                contentDesc = stringResource(R.string.cd_props),
-                active = uiState.sideMenu == SideMenu.PROPS_MENU,
-                testTag = "tool_props_button",
-                onClick = { onToggleMenu(SideMenu.PROPS_MENU) }
-            )
             ToolDivider()
             ToolButtonItem(
                 icon = Icons.Filled.WbSunny,
@@ -324,10 +297,83 @@ fun TopToolbar(
                 testTag = "tool_lighting_button",
                 onClick = { onToggleMenu(SideMenu.BRIGHTNESS_MENU) }
             )
+            ToolDivider()
+            var toggleExpanded by remember { mutableStateOf(false) }
+            Box {
+                ToolButtonItem(
+                    icon = Icons.Filled.Settings,
+                    label = strings.toggle,
+                    contentDesc = stringResource(R.string.cd_toggle_settings),
+                    active = toggleExpanded,
+                    testTag = "tool_toggle_button",
+                    onClick = { toggleExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = toggleExpanded,
+                    onDismissRequest = { toggleExpanded = false },
+                    modifier = Modifier.background(StudioSurfaceSolid)
+                ) {
+                    ToggleCheckMenuItem(
+                        label = strings.groundGuideLines,
+                        checked = uiState.showGrid,
+                        testTag = "menu_toggle_grid",
+                        onClick = { onToggleGrid(); toggleExpanded = false }
+                    )
+                    ToggleCheckMenuItem(
+                        label = strings.sky,
+                        checked = uiState.showSky,
+                        testTag = "menu_toggle_sky",
+                        onClick = { onToggleSky(); toggleExpanded = false }
+                    )
+                    ToggleCheckMenuItem(
+                        label = strings.sportswear,
+                        checked = uiState.showSportswear,
+                        testTag = "menu_toggle_sportswear",
+                        onClick = { onToggleSportswear(); toggleExpanded = false }
+                    )
+                    ToggleCheckMenuItem(
+                        label = strings.shadows,
+                        checked = uiState.light.showShadows,
+                        testTag = "menu_toggle_shadows",
+                        onClick = { onToggleShadows(); toggleExpanded = false }
+                    )
+                    HorizontalDivider(color = StudioBorder)
+                    DropdownMenuItem(
+                        text = { Text(strings.saveScene, color = TextPrimary) },
+                        modifier = Modifier.testTag("menu_save_scene"),
+                        onClick = { onSaveScene(); toggleExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(strings.loadScene, color = TextPrimary) },
+                        modifier = Modifier.testTag("menu_load_scene"),
+                        onClick = { onLoadScene(); toggleExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(strings.exportPng, color = TextPrimary) },
+                        modifier = Modifier.testTag("menu_export_png"),
+                        onClick = { onExportPng(); toggleExpanded = false }
+                    )
+                    HorizontalDivider(color = StudioBorder)
+                    Text(
+                        text = strings.language,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                    AppLanguage.entries.forEach { lang ->
+                        ToggleCheckMenuItem(
+                            label = lang.displayName,
+                            checked = uiState.language == lang,
+                            testTag = "menu_lang_${lang.code}",
+                            onClick = { onChangeLanguage(lang); toggleExpanded = false }
+                        )
+                    }
+                }
+            }
         }
 
-        // Compose 3D Placeholder Geometric Viewer button
-        ToolbarGroup {
+        // Tools group: Placeholder 3D Geometric Viewer
+        ToolbarGroup(label = strings.groupTools) {
             ToolButtonItem(
                 icon = Icons.Filled.Category,
                 label = strings.placeholder3d,
@@ -338,11 +384,11 @@ fun TopToolbar(
             )
         }
 
-        // Contextual ObjectToolGroup matching ObjectToolGroup.js
+        // Contextual Selection group
         when (uiState.selectedPart) {
             SelectedPart.NOTHING -> Unit
             SelectedPart.CONTROL, SelectedPart.FINGER, SelectedPart.HAND -> {
-                ToolbarGroup {
+                ToolbarGroup(label = strings.groupSelected) {
                     ToolButtonItem(
                         icon = Icons.Filled.Tune,
                         label = strings.joints,
@@ -372,7 +418,7 @@ fun TopToolbar(
                 }
             }
             SelectedPart.LIGHT -> {
-                ToolbarGroup {
+                ToolbarGroup(label = strings.groupSelected) {
                     ToolButtonItem(
                         icon = Icons.Filled.WbSunny,
                         label = strings.brightness,
@@ -393,7 +439,7 @@ fun TopToolbar(
                 }
             }
             SelectedPart.HEAD, SelectedPart.HAIR -> {
-                ToolbarGroup {
+                ToolbarGroup(label = strings.groupSelected) {
                     ToolButtonItem(
                         icon = Icons.Filled.Palette,
                         label = strings.color,
@@ -432,7 +478,20 @@ fun TopToolbar(
                 }
             }
             SelectedPart.MODEL -> {
-                ToolbarGroup {
+                val selectedCustomProp = uiState.selectedProp?.takeIf {
+                    it.type == com.example.model.PropType.CUSTOM_MODEL && it.customMeshId != null
+                }
+                ToolbarGroup(label = strings.groupSelected) {
+                    if (selectedCustomProp != null) {
+                        ToolButtonItem(
+                            icon = Icons.Filled.Timeline,
+                            label = strings.poseRig,
+                            contentDesc = stringResource(R.string.cd_pose_rig),
+                            testTag = "tool_pose_rig_button",
+                            onClick = { onConvertPropToMain(selectedCustomProp.id) }
+                        )
+                        ToolDivider()
+                    }
                     ToolButtonItem(
                         icon = Icons.Filled.Palette,
                         label = strings.color,
@@ -487,7 +546,8 @@ fun TopToolbar(
                 }
             }
             SelectedPart.SKEL_MODEL -> {
-                ToolbarGroup {
+                val isCustomMain = uiState.selectedCharacter?.isCustomMainModel == true
+                ToolbarGroup(label = strings.groupSelected) {
                     ToolButtonItem(
                         icon = Icons.Filled.Palette,
                         label = strings.color,
@@ -496,15 +556,17 @@ fun TopToolbar(
                         testTag = "tool_color_button",
                         onClick = { onToggleMenu(SideMenu.MATERIAL_MENU) }
                     )
-                    ToolDivider()
-                    ToolButtonItem(
-                        icon = Icons.Filled.FaceRetouchingNatural,
-                        label = strings.hair,
-                        contentDesc = stringResource(R.string.cd_hair_style),
-                        active = uiState.sideMenu == SideMenu.HAIR_MENU,
-                        testTag = "tool_hair_button",
-                        onClick = { onToggleMenu(SideMenu.HAIR_MENU) }
-                    )
+                    if (!isCustomMain) {
+                        ToolDivider()
+                        ToolButtonItem(
+                            icon = Icons.Filled.FaceRetouchingNatural,
+                            label = strings.hair,
+                            contentDesc = stringResource(R.string.cd_hair_style),
+                            active = uiState.sideMenu == SideMenu.HAIR_MENU,
+                            testTag = "tool_hair_button",
+                            onClick = { onToggleMenu(SideMenu.HAIR_MENU) }
+                        )
+                    }
                     ToolDivider()
                     ToolButtonItem(
                         icon = if (isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
@@ -541,15 +603,17 @@ fun TopToolbar(
                         testTag = "tool_preset_button",
                         onClick = { onToggleMenu(SideMenu.POSE_PRESET_MENU) }
                     )
-                    ToolDivider()
-                    ToolButtonItem(
-                        icon = Icons.Filled.Person,
-                        label = strings.bodyShape,
-                        contentDesc = stringResource(R.string.cd_body_shape),
-                        active = uiState.sideMenu == SideMenu.BODY_SHAPE_MENU,
-                        testTag = "tool_body_shape_button",
-                        onClick = { onToggleMenu(SideMenu.BODY_SHAPE_MENU) }
-                    )
+                    if (!isCustomMain) {
+                        ToolDivider()
+                        ToolButtonItem(
+                            icon = Icons.Filled.Person,
+                            label = strings.bodyShape,
+                            contentDesc = stringResource(R.string.cd_body_shape),
+                            active = uiState.sideMenu == SideMenu.BODY_SHAPE_MENU,
+                            testTag = "tool_body_shape_button",
+                            onClick = { onToggleMenu(SideMenu.BODY_SHAPE_MENU) }
+                        )
+                    }
                     ToolDivider()
                     ToolButtonItem(
                         icon = Icons.Filled.Tune,
@@ -600,16 +664,35 @@ fun TopToolbar(
 }
 
 @Composable
-private fun ToolbarGroup(content: @Composable () -> Unit) {
+private fun ToolbarGroup(
+    label: String? = null,
+    content: @Composable () -> Unit
+) {
     Surface(
         color = StudioSurface,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, StudioBorder)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            content()
+        Column(horizontalAlignment = Alignment.Start) {
+            if (!label.isNullOrBlank()) {
+                Text(
+                    text = label.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = TextMuted,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 1.dp)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                content()
+            }
         }
     }
 }

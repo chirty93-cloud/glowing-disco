@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized posing figure silhouette centered inside 66dp safe zone (21..87) -->
+    <!-- Head -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M54,28 A6,6 0 1,1 53.99,28 Z" />
+    <!-- Torso -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M46,38 L62,38 L59,57 L49,57 Z" />
+    <!-- Left Arm (raised pose) -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M45,39 L34,31 L31,34 L43,43 Z" />
+    <!-- Right Arm (extended pose) -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M63,39 L75,45 L73,49 L61,43 Z" />
+    <!-- Left Leg -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M49,58 L53,58 L46,80 L41,79 Z" />
+    <!-- Right Leg (bent pose) -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M55,58 L59,58 L67,70 L62,80 L58,78 L62,70 Z" />
+</vector>

@@ -27,13 +27,18 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +70,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.PoserUiState
 import com.example.viewmodel.PoserViewModel
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -72,17 +79,24 @@ fun PoserScreen(
     viewModel: PoserViewModel
 ) {
     val strings = Localization.forLanguage(uiState.language)
+    val context = LocalContext.current
     val viewportProjector = remember { ViewportProjector() }
     var activePropDrag by remember { mutableStateOf<PropDragSession?>(null) }
     var propsDrawerTopY by remember { mutableFloatStateOf(Float.MAX_VALUE) }
 
-    BackHandler(enabled = uiState.showComposePlaceholderViewer || uiState.previewMode || uiState.sideMenu != SideMenu.NONE) {
+    LaunchedEffect(Unit) {
+        viewModel.loadPreparedModels(context)
+    }
+
+    BackHandler(enabled = uiState.showComposePlaceholderViewer || uiState.previewMode || uiState.sideMenu != SideMenu.NONE || uiState.skeletonDragMode) {
         if (uiState.showComposePlaceholderViewer) {
             viewModel.closeComposePlaceholderViewer()
         } else if (uiState.previewMode) {
             viewModel.disablePreviewMode()
         } else if (uiState.sideMenu != SideMenu.NONE) {
             viewModel.closeSideMenu()
+        } else if (uiState.skeletonDragMode) {
+            viewModel.setSkeletonDragMode(false)
         }
     }
 
@@ -99,7 +113,10 @@ fun PoserScreen(
             onPanCamera = viewModel::panCamera,
             onGizmoDragStart = viewModel::onGizmoDragStart,
             onGizmoDrag = viewModel::onGizmoDrag,
-            onGizmoDragEnd = viewModel::onGizmoDragEnd
+            onGizmoDragEnd = viewModel::onGizmoDragEnd,
+            onSkeletonDragStart = viewModel::onSkeletonDragStart,
+            onSkeletonDrag = viewModel::onSkeletonDrag,
+            onSkeletonDragEnd = viewModel::onSkeletonDragEnd
         )
 
         // Top Floating Studio Toolbar (hidden in Preview Mode)
@@ -131,8 +148,98 @@ fun PoserScreen(
                     onToggleManipulator = viewModel::toggleManipulatorMode,
                     onDuplicate = viewModel::duplicateSelected,
                     onRemove = viewModel::removeSelected,
-                    onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer
+                    onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer,
+                    onToggleSkeletonDrag = viewModel::toggleSkeletonDragMode,
+                    onConvertPropToMain = viewModel::convertPropToRiggedMain,
+                    onSaveScene = { viewModel.saveScene(context) },
+                    onLoadScene = { viewModel.loadScene(context) },
+                    onExportPng = {
+                        viewportProjector.requestCapturePng?.invoke { bitmap ->
+                            viewModel.handleCapturedPng(context, bitmap)
+                        }
+                    },
+                    onToggleShadows = viewModel::toggleShadows
                 )
+
+                // Skeleton Drag Mode floating HUD strip
+                AnimatedVisibility(
+                    visible = uiState.skeletonDragMode && uiState.sideMenu == SideMenu.NONE,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Surface(
+                        color = StudioSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, StudioCyan),
+                        modifier = Modifier
+                            .widthIn(max = 520.dp)
+                            .testTag("skeleton_drag_hud")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Timeline,
+                                contentDescription = stringResource(R.string.cd_skeleton_drag),
+                                tint = StudioCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.skeletonDragTitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StudioCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val activeJointName = (uiState.activeSkeletonJoint ?: uiState.selectedJoint)?.label
+                                val hintText = if (activeJointName != null && uiState.activeSkeletonJoint != null) {
+                                    activeJointName
+                                } else {
+                                    strings.skeletonDragHint
+                                }
+                                Text(
+                                    text = hintText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::resetAllJoints,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("skeleton_drag_reset_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = strings.resetPose,
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.setSkeletonDragMode(false) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, StudioCyan),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioCyan),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("skeleton_drag_done_button")
+                            ) {
+                                Text(
+                                    text = strings.exitDrag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioCyan
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // Floating Left Side Menu Panel
                 AnimatedVisibility(
@@ -214,11 +321,20 @@ fun PoserScreen(
                                     )
                                 }
                             }
+                            val orderedAssets = remember(uiState.importedMeshes) {
+                                uiState.importedMeshes.values
+                                    .sortedWith(
+                                        compareByDescending<com.example.engine.ImportedMeshAsset> { it.isBundled }
+                                            .thenBy { it.name.lowercase() }
+                                    )
+                            }
                             when (uiState.sideMenu) {
                                 SideMenu.ADD_MENU -> AddObjectMenuContent(
                                     strings = strings,
                                     onAddCharacter = viewModel::addModel,
                                     onAddProp = viewModel::addProp,
+                                    importedAssets = orderedAssets,
+                                    onAddImportedCharacter = viewModel::addCharacterFromAsset,
                                     onOpenImporter = { viewModel.toggleMenu(SideMenu.IMPORT_MODEL_MENU) }
                                 )
                                 SideMenu.POSE_PRESET_MENU -> PosePresetMenuContent(
@@ -228,7 +344,9 @@ fun PoserScreen(
                                     onApplyPose = viewModel::applyBodyPose,
                                     onSaveCurrentStance = viewModel::saveCurrentStance,
                                     onApplySavedStance = viewModel::applySavedStance,
-                                    onDeleteSavedStance = viewModel::deleteSavedStance
+                                    onDeleteSavedStance = viewModel::deleteSavedStance,
+                                    onMirrorPose = viewModel::mirrorPose,
+                                    onSnapToFloor = viewModel::snapSelectedToFloor
                                 )
                                 SideMenu.BODY_SHAPE_MENU -> BodyShapePanel(
                                     uiState = uiState,
@@ -236,6 +354,7 @@ fun PoserScreen(
                                     onApplyPreset = viewModel::applyBodyShapePreset,
                                     onSelectMeshStyle = viewModel::setBodyMeshStyle,
                                     onProportionsChange = viewModel::setBodyProportions,
+                                    onBodyMorphsChange = viewModel::setBodyMorphs,
                                     onResetBodyShape = viewModel::resetBodyShape,
                                     onBeginHistory = viewModel::beginHistoryBatch,
                                     onEndHistory = viewModel::endHistoryBatch
@@ -255,7 +374,10 @@ fun PoserScreen(
                                 SideMenu.SWAP_MODEL_MENU -> if (uiState.selectedPart == SelectedPart.SKEL_MODEL) {
                                     ReplaceModelMenuContent(
                                         strings = strings,
-                                        onReplaceModel = viewModel::changeModel
+                                        onReplaceModel = viewModel::changeModel,
+                                        importedAssets = orderedAssets,
+                                        activeCustomMeshId = uiState.selectedCharacter?.customMeshId,
+                                        onReplaceWithImported = viewModel::setAsMainModel
                                     )
                                 }
                                 SideMenu.TRANSFORM_MENU -> if (uiState.selectedPart == SelectedPart.SKEL_MODEL || uiState.selectedPart == SelectedPart.MODEL) {
@@ -277,7 +399,11 @@ fun PoserScreen(
                                     onFovChange = viewModel::setPerspectiveFov,
                                     onDistanceChange = viewModel::setCameraDistance,
                                     onFrameSelected = viewModel::frameSelected,
-                                    onResetCamera = viewModel::resetCamera
+                                    onResetCamera = viewModel::resetCamera,
+                                    savedViews = uiState.savedCameraViews,
+                                    onSaveCameraView = viewModel::saveCameraView,
+                                    onApplyCameraView = viewModel::applyCameraView,
+                                    onDeleteCameraView = viewModel::deleteCameraView
                                 )
                                 SideMenu.BRIGHTNESS_MENU -> BrightnessMenuContent(
                                     brightness = uiState.light.brightness,
@@ -292,7 +418,16 @@ fun PoserScreen(
                                     onGiStrengthChange = viewModel::setGiStrength,
                                     onDirectionChange = viewModel::setLightDirection,
                                     onBeginHistory = viewModel::beginHistoryBatch,
-                                    onEndHistory = viewModel::endHistoryBatch
+                                    onEndHistory = viewModel::endHistoryBatch,
+                                    activeTimeOfDay = uiState.light.timeOfDay,
+                                    showShadows = uiState.light.showShadows,
+                                    extraLights = uiState.light.extraLights,
+                                    onSelectTimeOfDay = viewModel::applyTimeOfDayPreset,
+                                    onToggleShadows = viewModel::toggleShadows,
+                                    onAddExtraLight = viewModel::addExtraLight,
+                                    onToggleExtraLight = viewModel::toggleExtraLight,
+                                    onUpdateExtraLightIntensity = viewModel::updateExtraLightIntensity,
+                                    onRemoveExtraLight = viewModel::removeExtraLight
                                 )
                                 SideMenu.MATERIAL_MENU -> if (
                                     uiState.selectedPart == SelectedPart.MODEL ||
@@ -307,7 +442,8 @@ fun PoserScreen(
                                         onColorChange = viewModel::updateSelectedColor,
                                         onBeginHistory = viewModel::beginHistoryBatch,
                                         onEndHistory = viewModel::endHistoryBatch,
-                                        onCommitSwatchHistory = viewModel::commitHistorySnapshot
+                                        onCommitSwatchHistory = viewModel::commitHistorySnapshot,
+                                        onMaterialChange = viewModel::updateSelectedMaterial
                                     )
                                 }
                                 SideMenu.HAIR_MENU -> if (
@@ -334,16 +470,35 @@ fun PoserScreen(
                                         onResetJoint = viewModel::resetJoint,
                                         onResetAll = viewModel::resetAllJoints,
                                         onBeginHistory = viewModel::beginHistoryBatch,
-                                        onEndHistory = viewModel::endHistoryBatch
+                                        onEndHistory = viewModel::endHistoryBatch,
+                                        onMirrorPose = viewModel::mirrorPose,
+                                        onSnapToFloor = viewModel::snapSelectedToFloor,
+                                        onToggleConstraints = viewModel::toggleJointConstraints
                                     )
                                 }
                                 SideMenu.IMPORT_MODEL_MENU -> ImportModelPanel(
                                     uiState = uiState,
                                     strings = strings,
                                     onImportUri = viewModel::importModelFromUri,
+                                    onSetAsMainModel = viewModel::setAsMainModel,
                                     onAddImportedProp = viewModel::addImportedProp,
                                     onRemoveImportedAsset = viewModel::removeImportedAsset,
                                     onClearError = viewModel::clearImportError
+                                )
+                                SideMenu.SCENES_MENU -> ScenesPanel(
+                                    strings = strings,
+                                    sceneSlots = uiState.sceneSlots,
+                                    activeSlotId = uiState.activeSceneSlotId,
+                                    onSaveNewSlot = { name -> viewModel.saveNewSceneSlot(context, name) },
+                                    onOverwriteSlot = { slotId -> viewModel.overwriteSceneSlot(context, slotId) },
+                                    onLoadSlot = { slotId -> viewModel.loadSceneSlot(context, slotId) },
+                                    onRenameSlot = { slotId, newName -> viewModel.renameSceneSlot(context, slotId, newName) },
+                                    onDeleteSlot = { slotId -> viewModel.deleteSceneSlot(context, slotId) },
+                                    onExportPng = {
+                                        viewportProjector.requestCapturePng?.invoke { bitmap ->
+                                            viewModel.handleCapturedPng(context, bitmap)
+                                        }
+                                    }
                                 )
                                 SideMenu.NONE, SideMenu.PROPS_MENU -> Unit
                             }
@@ -426,6 +581,37 @@ fun PoserScreen(
             }
         }
 
+        // Transient Action Toast / Feedback Pill (Save, Load, PNG Export, Mirror, Ground)
+        LaunchedEffect(uiState.statusMessage) {
+            if (uiState.statusMessage != null) {
+                delay(2200)
+                viewModel.clearStatusMessage()
+            }
+        }
+        AnimatedVisibility(
+            visible = uiState.statusMessage != null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 2 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 2 }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 84.dp)
+        ) {
+            Surface(
+                color = StudioSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, StudioCyan),
+                modifier = Modifier.testTag("studio_toast_pill")
+            ) {
+                Text(
+                    text = uiState.statusMessage.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioCyan,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+        }
+
         // Pure Compose 3D Geometric Placeholder Viewer Dialog
         if (uiState.showComposePlaceholderViewer) {
             ComposePlaceholder3DDialog(
@@ -472,11 +658,11 @@ private fun buildStatusLabel(uiState: PoserUiState, strings: com.example.i18n.St
             "$name • $modeLabel"
         }
         SelectedPart.SKEL_MODEL -> {
-            val name = uiState.selectedCharacter?.type?.label(strings) ?: return null
+            val name = uiState.selectedCharacter?.displayName(strings) ?: return null
             "$name • $modeLabel"
         }
         SelectedPart.HEAD, SelectedPart.HAIR -> {
-            val name = uiState.selectedCharacter?.type?.label(strings) ?: return null
+            val name = uiState.selectedCharacter?.displayName(strings) ?: return null
             "$name • ${strings.hair} / Head"
         }
         SelectedPart.CONTROL, SelectedPart.HAND, SelectedPart.FINGER -> {

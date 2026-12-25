@@ -29,7 +29,18 @@ enum class RenderMeshKey {
     HEAD,
     PLANAR_HEAD,
     LIMB_CAPSULE,
-    TORSO_WEDGE
+    TORSO_WEDGE,
+    SCULPTED_TORSO,
+    SCULPTED_PELVIS,
+    SCULPTED_ABDOMEN,
+    SCULPTED_UPPER_ARM,
+    SCULPTED_FOREARM,
+    SCULPTED_THIGH,
+    SCULPTED_SHIN,
+    SCULPTED_HAND,
+    SCULPTED_FOOT,
+    SHADOW_DISC,
+    FLOOR_PLANE
 }
 
 data class RenderItem(
@@ -37,7 +48,9 @@ data class RenderItem(
     val hairStyle: HairStyle? = null,
     val modelMatrix: FloatArray,
     val color: RgbColor,
-    val isHighlighted: Boolean = false
+    val isHighlighted: Boolean = false,
+    val roughness: Float = 0.62f,
+    val metallic: Float = 0.0f
 )
 
 data class PickBoneVolume(
@@ -57,13 +70,24 @@ data class JointGizmoTransform(
     val worldPos: Vec3
 )
 
+data class SkeletonHandleNode(
+    val entityId: String,
+    val jointId: JointId,
+    val worldPos: Vec3,
+    val radius: Float
+)
+
 data class BuiltCharacterScene(
     val renderItems: List<RenderItem>,
     val pickVolumes: List<PickBoneVolume>,
     val jointTransforms: Map<JointId, FloatArray>,
     val headCenter: Vec3,
     val leftHandCenter: Vec3,
-    val rightHandCenter: Vec3
+    val rightHandCenter: Vec3,
+    val skeletonHandles: List<SkeletonHandleNode>,
+    val skeletonBoneSegments: List<Pair<Vec3, Vec3>>,
+    val restBoneDirs: Map<JointId, Vec3> = emptyMap(),
+    val skinMatrices: FloatArray? = null
 )
 
 object SkeletonBuilder {
@@ -83,17 +107,45 @@ object SkeletonBuilder {
         val meshStyle = ch.effectiveMeshStyle
 
         val torsoMeshKey = when (meshStyle) {
-            BodyMeshStyle.ORGANIC -> RenderMeshKey.SPHERE
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_TORSO
             BodyMeshStyle.PLANAR -> RenderMeshKey.TORSO_WEDGE
             BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
-            BodyMeshStyle.SCULPTED -> RenderMeshKey.TORSO_WEDGE
+            BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
+        }
+        val abdomenMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_ABDOMEN
+            BodyMeshStyle.PLANAR -> RenderMeshKey.CUBE
+            BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
             BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
         }
         val pelvisMeshKey = when (meshStyle) {
-            BodyMeshStyle.ORGANIC -> RenderMeshKey.SPHERE
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_PELVIS
             BodyMeshStyle.PLANAR -> RenderMeshKey.CUBE
             BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
-            BodyMeshStyle.SCULPTED -> RenderMeshKey.LIMB_CAPSULE
+            BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
+        }
+        val upperArmMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_UPPER_ARM
+            BodyMeshStyle.PLANAR -> RenderMeshKey.CUBE
+            BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
+            BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
+        }
+        val forearmMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_FOREARM
+            BodyMeshStyle.PLANAR -> RenderMeshKey.CUBE
+            BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
+            BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
+        }
+        val thighMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_THIGH
+            BodyMeshStyle.PLANAR -> RenderMeshKey.CUBE
+            BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
+            BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
+        }
+        val shinMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_SHIN
+            BodyMeshStyle.PLANAR -> RenderMeshKey.CUBE
+            BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
             BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
         }
         val limbMeshKey = when (meshStyle) {
@@ -102,6 +154,14 @@ object SkeletonBuilder {
             BodyMeshStyle.CYLINDRICAL -> RenderMeshKey.CYLINDER
             BodyMeshStyle.SCULPTED -> RenderMeshKey.LIMB_CAPSULE
             BodyMeshStyle.ROBOTIC -> RenderMeshKey.HEX
+        }
+        val handMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_HAND
+            else -> RenderMeshKey.CUBE
+        }
+        val footMeshKey = when (meshStyle) {
+            BodyMeshStyle.ORGANIC, BodyMeshStyle.SCULPTED -> RenderMeshKey.SCULPTED_FOOT
+            else -> RenderMeshKey.CUBE
         }
         val jointMeshKey = when (meshStyle) {
             BodyMeshStyle.PLANAR, BodyMeshStyle.ROBOTIC -> RenderMeshKey.CUBE
@@ -114,6 +174,7 @@ object SkeletonBuilder {
 
         val isCharSelected = (selectedEntityId == ch.id)
         val baseColor = ch.bodyColor
+        val mat = ch.material
         val wearColor = if (showSportswear) {
             RgbColor(0.20f, 0.25f, 0.34f)
         } else {
@@ -142,16 +203,18 @@ object SkeletonBuilder {
             rz: Float,
             color: RgbColor,
             highlighted: Boolean,
-            meshKey: RenderMeshKey
+            meshKey: RenderMeshKey,
+            roughness: Float = mat.roughness,
+            metallic: Float = mat.metallic
         ) {
             val m = Math3D.translate(jointMat, 0f, lenY * 0.5f, 0f)
             val scaled = Math3D.scale(m, rx * 2f, kotlin.math.abs(lenY), rz * 2f)
-            items.add(RenderItem(meshKey, null, scaled, color, highlighted))
+            items.add(RenderItem(meshKey, null, scaled, color, highlighted, roughness, metallic))
         }
 
         fun addJointBall(jointMat: FloatArray, radius: Float, highlighted: Boolean) {
             val scaled = Math3D.scale(jointMat, radius * 2f, radius * 2f, radius * 2f)
-            items.add(RenderItem(jointMeshKey, null, scaled, jointBallColor, highlighted))
+            items.add(RenderItem(jointMeshKey, null, scaled, jointBallColor, highlighted, (mat.roughness + 0.08f).coerceAtMost(1f), mat.metallic))
         }
 
         fun isJointHighlighted(jointId: JointId, fallbackPart: SelectedPart? = null): Boolean {
@@ -175,7 +238,8 @@ object SkeletonBuilder {
         // Pelvis
         val pelvisMat = applyJoint(rootMat, Vec3(0f, hipHeight, 0f), JointId.PELVIS)
         val pelvisHighlight = isJointHighlighted(JointId.PELVIS)
-        addSegment(pelvisMat, 0.14f, 0.125f * p.hipWidth, 0.088f * p.chestDepth, wearColor, pelvisHighlight, pelvisMeshKey)
+        val wearRough = if (showSportswear) 0.78f else mat.roughness
+        addSegment(pelvisMat, 0.15f, 0.132f * p.hipWidth, 0.095f * p.chestDepth, wearColor, pelvisHighlight, pelvisMeshKey, wearRough, if (showSportswear) 0.04f else mat.metallic)
         picks.add(
             PickBoneVolume(
                 ch.id, SelectedPart.SKEL_MODEL, JointId.PELVIS,
@@ -184,9 +248,9 @@ object SkeletonBuilder {
             )
         )
 
-        // Spine
+        // Spine / Abdomen
         val spineMat = applyJoint(pelvisMat, Vec3(0f, 0.14f, 0f), JointId.SPINE)
-        addSegment(spineMat, 0.16f * legLenScale, 0.105f * p.shoulderWidth, 0.080f * p.chestDepth, baseColor, isJointHighlighted(JointId.SPINE), limbMeshKey)
+        addSegment(spineMat, 0.17f * legLenScale, 0.106f * p.shoulderWidth, 0.082f * p.chestDepth, baseColor, isJointHighlighted(JointId.SPINE), abdomenMeshKey)
         picks.add(
             PickBoneVolume(
                 ch.id, SelectedPart.CONTROL, JointId.SPINE,
@@ -195,9 +259,9 @@ object SkeletonBuilder {
             )
         )
 
-        // Chest
+        // Chest / Ribcage
         val chestMat = applyJoint(spineMat, Vec3(0f, 0.16f * legLenScale, 0f), JointId.CHEST)
-        addSegment(chestMat, 0.22f * legLenScale, 0.135f * p.shoulderWidth, 0.095f * p.chestDepth, wearColor, isJointHighlighted(JointId.CHEST), torsoMeshKey)
+        addSegment(chestMat, 0.23f * legLenScale, 0.142f * p.shoulderWidth, 0.102f * p.chestDepth, wearColor, isJointHighlighted(JointId.CHEST), torsoMeshKey, wearRough, if (showSportswear) 0.04f else mat.metallic)
         picks.add(
             PickBoneVolume(
                 ch.id, SelectedPart.CONTROL, JointId.CHEST,
@@ -208,14 +272,14 @@ object SkeletonBuilder {
 
         // Neck & Head
         val neckMat = applyJoint(chestMat, Vec3(0f, 0.22f * legLenScale, 0f), JointId.NECK)
-        addSegment(neckMat, 0.08f, 0.042f * p.limbThickness, 0.042f * p.limbThickness, baseColor, isJointHighlighted(JointId.NECK), limbMeshKey)
+        addSegment(neckMat, 0.085f, 0.042f * p.limbThickness, 0.044f * p.limbThickness, baseColor, isJointHighlighted(JointId.NECK), limbMeshKey)
 
         val headMat = applyJoint(neckMat, Vec3(0f, 0.075f, 0f), JointId.HEAD)
         val headScaled = Math3D.scale(headMat, p.headScale, p.headScale, p.headScale)
         val headHighlight = isJointHighlighted(JointId.HEAD, SelectedPart.HEAD) || isJointHighlighted(JointId.HEAD, SelectedPart.HAIR)
-        items.add(RenderItem(headMeshKey, null, headScaled, baseColor, headHighlight))
+        items.add(RenderItem(headMeshKey, null, headScaled, baseColor, headHighlight, mat.roughness, mat.metallic))
         if (ch.hairStyle != HairStyle.NAKED) {
-            items.add(RenderItem(RenderMeshKey.HEAD, ch.hairStyle, headScaled, ch.hairColor, headHighlight))
+            items.add(RenderItem(RenderMeshKey.HEAD, ch.hairStyle, headScaled, ch.hairColor, headHighlight, 0.44f, 0.08f))
         }
         val headCenter = Math3D.transformPoint(headMat, Vec3(0f, 0.11f * p.headScale, 0f))
         picks.add(
@@ -237,8 +301,8 @@ object SkeletonBuilder {
             val shoulderOffsetX = side * 0.155f * p.shoulderWidth
             val shoulderMat = applyJoint(chestMat, Vec3(shoulderOffsetX, 0.19f * legLenScale, 0f), shoulderId)
             val upperMat = applyJoint(shoulderMat, Vec3(0f, 0f, 0f), upperId)
-            addJointBall(upperMat, 0.045f * p.limbThickness, isJointHighlighted(upperId))
-            addSegment(upperMat, -0.25f * legLenScale, 0.042f * p.limbThickness, 0.042f * p.limbThickness, baseColor, isJointHighlighted(upperId), limbMeshKey)
+            addJointBall(upperMat, 0.046f * p.limbThickness, isJointHighlighted(upperId))
+            addSegment(upperMat, -0.25f * legLenScale, 0.046f * p.limbThickness, 0.046f * p.limbThickness, baseColor, isJointHighlighted(upperId), upperArmMeshKey)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, upperId,
@@ -249,7 +313,7 @@ object SkeletonBuilder {
 
             val foreMat = applyJoint(upperMat, Vec3(0f, -0.25f * legLenScale, 0f), foreId)
             addJointBall(foreMat, 0.036f * p.limbThickness, isJointHighlighted(foreId))
-            addSegment(foreMat, -0.23f * legLenScale, 0.035f * p.limbThickness, 0.035f * p.limbThickness, baseColor, isJointHighlighted(foreId), limbMeshKey)
+            addSegment(foreMat, -0.23f * legLenScale, 0.038f * p.limbThickness, 0.038f * p.limbThickness, baseColor, isJointHighlighted(foreId), forearmMeshKey)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, foreId,
@@ -263,11 +327,11 @@ object SkeletonBuilder {
             addJointBall(handMat, 0.025f * p.limbThickness, handHi)
             // Palm
             val palmM = Math3D.translate(handMat, 0f, -0.042f, 0f)
-            val palmScaled = Math3D.scale(palmM, 0.042f * p.limbThickness, 0.072f, 0.022f)
-            items.add(RenderItem(RenderMeshKey.CUBE, null, palmScaled, baseColor, handHi))
+            val palmScaled = Math3D.scale(palmM, 0.046f * p.limbThickness, 0.076f, 0.026f)
+            items.add(RenderItem(handMeshKey, null, palmScaled, baseColor, handHi, mat.roughness, mat.metallic))
 
             // 5 Articulated Fingers
-            addFingers(items, handMat, side, fingerState, p.limbThickness, baseColor, handHi)
+            addFingers(items, handMat, side, fingerState, p.limbThickness, baseColor, handHi, mat.roughness, mat.metallic)
 
             val handCenter = Math3D.transformPoint(handMat, Vec3(0f, -0.05f, 0f))
             picks.add(
@@ -291,7 +355,7 @@ object SkeletonBuilder {
 
             val thighMat = applyJoint(pelvisMat, Vec3(side * 0.088f * p.hipWidth, 0.01f, 0f), thighId)
             addJointBall(thighMat, 0.056f * p.limbThickness, isJointHighlighted(thighId))
-            addSegment(thighMat, -0.40f * legLenScale, 0.062f * p.limbThickness, 0.064f * p.limbThickness, baseColor, isJointHighlighted(thighId), limbMeshKey)
+            addSegment(thighMat, -0.40f * legLenScale, 0.068f * p.limbThickness, 0.070f * p.limbThickness, baseColor, isJointHighlighted(thighId), thighMeshKey)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, thighId,
@@ -302,7 +366,7 @@ object SkeletonBuilder {
 
             val shinMat = applyJoint(thighMat, Vec3(0f, -0.40f * legLenScale, 0f), shinId)
             addJointBall(shinMat, 0.044f * p.limbThickness, isJointHighlighted(shinId))
-            addSegment(shinMat, -0.40f * legLenScale, 0.046f * p.limbThickness, 0.048f * p.limbThickness, baseColor, isJointHighlighted(shinId), limbMeshKey)
+            addSegment(shinMat, -0.40f * legLenScale, 0.050f * p.limbThickness, 0.054f * p.limbThickness, baseColor, isJointHighlighted(shinId), shinMeshKey)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, shinId,
@@ -315,8 +379,8 @@ object SkeletonBuilder {
             val footHi = isJointHighlighted(footId)
             addJointBall(footMat, 0.032f * p.limbThickness, footHi)
             val footM = Math3D.translate(footMat, 0f, -0.04f, 0.045f)
-            val footScaled = Math3D.scale(footM, 0.068f * p.limbThickness, 0.05f, 0.16f)
-            items.add(RenderItem(RenderMeshKey.CUBE, null, footScaled, baseColor, footHi))
+            val footScaled = Math3D.scale(footM, 0.072f * p.limbThickness, 0.054f, 0.165f)
+            items.add(RenderItem(footMeshKey, null, footScaled, baseColor, footHi, mat.roughness, mat.metallic))
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, footId,
@@ -329,13 +393,243 @@ object SkeletonBuilder {
         buildLeg(true)
         buildLeg(false)
 
+        val handles = ArrayList<SkeletonHandleNode>(16)
+        val bones = ArrayList<Pair<Vec3, Vec3>>(16)
+
+        fun jPos(id: JointId): Vec3? = jointMats[id]?.let { Math3D.transformPoint(it, Vec3()) }
+
+        val pPelvis = jPos(JointId.PELVIS)
+        val pSpine = jPos(JointId.SPINE)
+        val pChest = jPos(JointId.CHEST)
+        val pNeck = jPos(JointId.NECK)
+        val pHead = headCenter
+
+        if (pPelvis != null) handles.add(SkeletonHandleNode(ch.id, JointId.PELVIS, pPelvis, 0.044f * ch.scale))
+        if (pSpine != null) handles.add(SkeletonHandleNode(ch.id, JointId.SPINE, pSpine, 0.036f * ch.scale))
+        if (pChest != null) handles.add(SkeletonHandleNode(ch.id, JointId.CHEST, pChest, 0.040f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.HEAD, pHead, 0.044f * ch.scale))
+
+        if (pPelvis != null && pSpine != null) bones.add(pPelvis to pSpine)
+        if (pSpine != null && pChest != null) bones.add(pSpine to pChest)
+        if (pChest != null && pNeck != null) bones.add(pChest to pNeck)
+        if (pNeck != null) bones.add(pNeck to pHead)
+
+        fun collectLimb(rootJ: JointId, midJ: JointId, endJ: JointId, parentTorso: Vec3?, shoulderJ: JointId? = null) {
+            val pShoulder = shoulderJ?.let { jPos(it) }
+            val pRoot = jPos(rootJ)
+            val pMid = jPos(midJ)
+            val pEnd = jPos(endJ)
+            if (pShoulder != null) {
+                handles.add(SkeletonHandleNode(ch.id, shoulderJ, pShoulder, 0.030f * ch.scale))
+                if (parentTorso != null) bones.add(parentTorso to pShoulder)
+            } else if (parentTorso != null && pRoot != null) {
+                bones.add(parentTorso to pRoot)
+            }
+            if (pRoot != null && pMid != null) bones.add(pRoot to pMid)
+            if (pMid != null && pEnd != null) bones.add(pMid to pEnd)
+            if (pMid != null) handles.add(SkeletonHandleNode(ch.id, midJ, pMid, 0.036f * ch.scale))
+            if (pEnd != null) handles.add(SkeletonHandleNode(ch.id, endJ, pEnd, 0.044f * ch.scale))
+        }
+
+        collectLimb(JointId.L_UPPER_ARM, JointId.L_FOREARM, JointId.L_HAND, pChest, JointId.L_SHOULDER)
+        collectLimb(JointId.R_UPPER_ARM, JointId.R_FOREARM, JointId.R_HAND, pChest, JointId.R_SHOULDER)
+        collectLimb(JointId.L_THIGH, JointId.L_SHIN, JointId.L_FOOT, pPelvis)
+        collectLimb(JointId.R_THIGH, JointId.R_SHIN, JointId.R_FOOT, pPelvis)
+
         return BuiltCharacterScene(
             renderItems = items,
             pickVolumes = picks,
             jointTransforms = jointMats,
             headCenter = headCenter,
             leftHandCenter = lHandCenter,
-            rightHandCenter = rHandCenter
+            rightHandCenter = rHandCenter,
+            skeletonHandles = handles,
+            skeletonBoneSegments = bones
+        )
+    }
+
+    fun customCharacterScale(asset: ImportedMeshAsset): Float {
+        val fullHeight = (asset.halfExtents.y * 2f).coerceAtLeast(0.1f)
+        return (1.68f / fullHeight).coerceIn(0.85f, 1.35f)
+    }
+
+    fun buildRiggedAssetScene(
+        ch: CharacterEntity,
+        asset: ImportedMeshAsset,
+        selectedEntityId: String?,
+        selectedJoint: JointId?,
+        selectedPart: SelectedPart
+    ): BuiltCharacterScene {
+        val rest = asset.riggedSkeleton.restPositions
+        if (rest.size < JointId.entries.size) {
+            return buildCharacter(ch, false, selectedEntityId, selectedJoint, selectedPart)
+        }
+
+        val baseScale = customCharacterScale(asset)
+        val totalScale = baseScale * ch.scale
+        val liftY = asset.restingY * totalScale
+
+        var rootMat = Math3D.identity()
+        rootMat = Math3D.translate(rootMat, ch.position.x, ch.position.y, ch.position.z)
+        rootMat = Math3D.rotateEulerDeg(rootMat, ch.rotationEuler.x, ch.rotationEuler.y, ch.rotationEuler.z)
+        rootMat = Math3D.translate(rootMat, 0f, liftY, 0f)
+        rootMat = Math3D.scale(rootMat, totalScale, totalScale, totalScale)
+
+        val localPoseMats = HashMap<JointId, FloatArray>(19)
+        val jointMats = HashMap<JointId, FloatArray>(19)
+
+        fun rot(id: JointId): Vec3 = ch.jointRotations[id] ?: Vec3()
+
+        fun computeJoint(id: JointId, parentId: JointId?) {
+            val rPos = rest.getValue(id)
+            val parentMat = if (parentId == null) Math3D.identity() else localPoseMats.getValue(parentId)
+            val offset = if (parentId == null) {
+                Vec3(rPos.x, rPos.y + ch.pelvisOffsetY / baseScale, rPos.z)
+            } else {
+                rPos - rest.getValue(parentId)
+            }
+            val t = Math3D.translate(parentMat, offset.x, offset.y, offset.z)
+            val r = rot(id)
+            val localPose = Math3D.rotateEulerDeg(t, r.x, r.y, r.z)
+            localPoseMats[id] = localPose
+            jointMats[id] = Math3D.multiply(rootMat, localPose)
+        }
+
+        // Compute FK in parent-before-child topological order
+        computeJoint(JointId.PELVIS, null)
+        computeJoint(JointId.SPINE, JointId.PELVIS)
+        computeJoint(JointId.CHEST, JointId.SPINE)
+        computeJoint(JointId.NECK, JointId.CHEST)
+        computeJoint(JointId.HEAD, JointId.NECK)
+
+        computeJoint(JointId.L_SHOULDER, JointId.CHEST)
+        computeJoint(JointId.L_UPPER_ARM, JointId.L_SHOULDER)
+        computeJoint(JointId.L_FOREARM, JointId.L_UPPER_ARM)
+        computeJoint(JointId.L_HAND, JointId.L_FOREARM)
+
+        computeJoint(JointId.R_SHOULDER, JointId.CHEST)
+        computeJoint(JointId.R_UPPER_ARM, JointId.R_SHOULDER)
+        computeJoint(JointId.R_FOREARM, JointId.R_UPPER_ARM)
+        computeJoint(JointId.R_HAND, JointId.R_FOREARM)
+
+        computeJoint(JointId.L_THIGH, JointId.PELVIS)
+        computeJoint(JointId.L_SHIN, JointId.L_THIGH)
+        computeJoint(JointId.L_FOOT, JointId.L_SHIN)
+
+        computeJoint(JointId.R_THIGH, JointId.PELVIS)
+        computeJoint(JointId.R_SHIN, JointId.R_THIGH)
+        computeJoint(JointId.R_FOOT, JointId.R_SHIN)
+
+        // Skinning matrices in mesh-local space: localPoseMat[j] * T(-restPos[j])
+        val skinMatrices = FloatArray(JointId.entries.size * 16)
+        for (j in JointId.entries) {
+            val rp = rest.getValue(j)
+            val skinMat = Math3D.translate(localPoseMats.getValue(j), -rp.x, -rp.y, -rp.z)
+            System.arraycopy(skinMat, 0, skinMatrices, j.ordinal * 16, 16)
+        }
+
+        fun restDir(from: JointId, to: JointId): Vec3 {
+            val d = rest.getValue(to) - rest.getValue(from)
+            return if (d.length() > 1e-4f) d.normalized() else Vec3(0f, -1f, 0f)
+        }
+
+        val restBoneDirs = mapOf(
+            JointId.L_UPPER_ARM to restDir(JointId.L_UPPER_ARM, JointId.L_FOREARM),
+            JointId.L_FOREARM to restDir(JointId.L_FOREARM, JointId.L_HAND),
+            JointId.R_UPPER_ARM to restDir(JointId.R_UPPER_ARM, JointId.R_FOREARM),
+            JointId.R_FOREARM to restDir(JointId.R_FOREARM, JointId.R_HAND),
+            JointId.L_THIGH to restDir(JointId.L_THIGH, JointId.L_SHIN),
+            JointId.L_SHIN to restDir(JointId.L_SHIN, JointId.L_FOOT),
+            JointId.R_THIGH to restDir(JointId.R_THIGH, JointId.R_SHIN),
+            JointId.R_SHIN to restDir(JointId.R_SHIN, JointId.R_FOOT)
+        )
+
+        fun jWorld(id: JointId): Vec3 = Math3D.transformPoint(jointMats.getValue(id), Vec3())
+
+        val pPelvis = jWorld(JointId.PELVIS)
+        val pSpine = jWorld(JointId.SPINE)
+        val pChest = jWorld(JointId.CHEST)
+        val pNeck = jWorld(JointId.NECK)
+        val pHead = jWorld(JointId.HEAD)
+        val pLHand = jWorld(JointId.L_HAND)
+        val pRHand = jWorld(JointId.R_HAND)
+
+        // Pick volumes along posed bones for direct tapping of joints
+        val picks = ArrayList<PickBoneVolume>(20)
+        fun addPick(id: JointId, part: SelectedPart, childId: JointId? = null, radius: Float) {
+            val jm = jointMats.getValue(id)
+            val center = if (childId != null) {
+                (jWorld(id) + jWorld(childId)) * 0.5f
+            } else {
+                jWorld(id)
+            }
+            picks.add(PickBoneVolume(ch.id, part, id, center, radius * ch.scale, jm))
+        }
+
+        addPick(JointId.PELVIS, SelectedPart.SKEL_MODEL, null, 0.14f)
+        addPick(JointId.SPINE, SelectedPart.CONTROL, JointId.CHEST, 0.12f)
+        addPick(JointId.CHEST, SelectedPart.CONTROL, JointId.NECK, 0.14f)
+        addPick(JointId.HEAD, SelectedPart.HEAD, null, 0.13f)
+        addPick(JointId.L_UPPER_ARM, SelectedPart.CONTROL, JointId.L_FOREARM, 0.08f)
+        addPick(JointId.L_FOREARM, SelectedPart.CONTROL, JointId.L_HAND, 0.075f)
+        addPick(JointId.L_HAND, SelectedPart.HAND, null, 0.09f)
+        addPick(JointId.R_UPPER_ARM, SelectedPart.CONTROL, JointId.R_FOREARM, 0.08f)
+        addPick(JointId.R_FOREARM, SelectedPart.CONTROL, JointId.R_HAND, 0.075f)
+        addPick(JointId.R_HAND, SelectedPart.HAND, null, 0.09f)
+        addPick(JointId.L_THIGH, SelectedPart.CONTROL, JointId.L_SHIN, 0.095f)
+        addPick(JointId.L_SHIN, SelectedPart.CONTROL, JointId.L_FOOT, 0.085f)
+        addPick(JointId.L_FOOT, SelectedPart.CONTROL, null, 0.085f)
+        addPick(JointId.R_THIGH, SelectedPart.CONTROL, JointId.R_SHIN, 0.095f)
+        addPick(JointId.R_SHIN, SelectedPart.CONTROL, JointId.R_FOOT, 0.085f)
+        addPick(JointId.R_FOOT, SelectedPart.CONTROL, null, 0.085f)
+
+        val handles = ArrayList<SkeletonHandleNode>(16)
+        val bones = ArrayList<Pair<Vec3, Vec3>>(16)
+
+        handles.add(SkeletonHandleNode(ch.id, JointId.PELVIS, pPelvis, 0.044f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.SPINE, pSpine, 0.036f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.CHEST, pChest, 0.040f * ch.scale))
+        handles.add(SkeletonHandleNode(ch.id, JointId.HEAD, pHead, 0.044f * ch.scale))
+
+        bones.add(pPelvis to pSpine)
+        bones.add(pSpine to pChest)
+        bones.add(pChest to pNeck)
+        bones.add(pNeck to pHead)
+
+        fun collectLimb(rootJ: JointId, midJ: JointId, endJ: JointId, parentTorso: Vec3, shoulderJ: JointId? = null) {
+            val pRoot = jWorld(rootJ)
+            val pMid = jWorld(midJ)
+            val pEnd = jWorld(endJ)
+            if (shoulderJ != null) {
+                val pShoulder = jWorld(shoulderJ)
+                handles.add(SkeletonHandleNode(ch.id, shoulderJ, pShoulder, 0.030f * ch.scale))
+                bones.add(parentTorso to pShoulder)
+                bones.add(pShoulder to pRoot)
+            } else {
+                bones.add(parentTorso to pRoot)
+            }
+            bones.add(pRoot to pMid)
+            bones.add(pMid to pEnd)
+            handles.add(SkeletonHandleNode(ch.id, midJ, pMid, 0.036f * ch.scale))
+            handles.add(SkeletonHandleNode(ch.id, endJ, pEnd, 0.044f * ch.scale))
+        }
+
+        collectLimb(JointId.L_UPPER_ARM, JointId.L_FOREARM, JointId.L_HAND, pChest, JointId.L_SHOULDER)
+        collectLimb(JointId.R_UPPER_ARM, JointId.R_FOREARM, JointId.R_HAND, pChest, JointId.R_SHOULDER)
+        collectLimb(JointId.L_THIGH, JointId.L_SHIN, JointId.L_FOOT, pPelvis)
+        collectLimb(JointId.R_THIGH, JointId.R_SHIN, JointId.R_FOOT, pPelvis)
+
+        return BuiltCharacterScene(
+            renderItems = emptyList(),
+            pickVolumes = picks,
+            jointTransforms = jointMats,
+            headCenter = pHead,
+            leftHandCenter = pLHand,
+            rightHandCenter = pRHand,
+            skeletonHandles = handles,
+            skeletonBoneSegments = bones,
+            restBoneDirs = restBoneDirs,
+            skinMatrices = skinMatrices
         )
     }
 
@@ -346,7 +640,9 @@ object SkeletonBuilder {
         fingers: HandFingerState,
         thickness: Float,
         color: RgbColor,
-        highlighted: Boolean
+        highlighted: Boolean,
+        roughness: Float = 0.62f,
+        metallic: Float = 0.0f
     ) {
         val curls = floatArrayOf(
             fingers.thumbCurl,
@@ -370,7 +666,7 @@ object SkeletonBuilder {
                 RenderItem(
                     RenderMeshKey.SPHERE, null,
                     Math3D.scale(s1, 0.011f * thickness, segLen, 0.011f * thickness),
-                    color, highlighted
+                    color, highlighted, roughness, metallic
                 )
             )
             // Distal phalanx
@@ -382,7 +678,7 @@ object SkeletonBuilder {
                 RenderItem(
                     RenderMeshKey.SPHERE, null,
                     Math3D.scale(s2, 0.009f * thickness, segLen2, 0.009f * thickness),
-                    color, highlighted
+                    color, highlighted, roughness, metallic
                 )
             )
         }
