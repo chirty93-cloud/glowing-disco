@@ -20,7 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ViewInAr
@@ -28,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -55,6 +58,7 @@ import com.example.i18n.StudioStrings
 import com.example.model.CameraPreset
 import com.example.model.CameraProjection
 import com.example.model.CameraSettings
+import com.example.model.SavedCameraView
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.StudioCyanContainer
@@ -79,7 +83,11 @@ fun CameraControlPanel(
     onFovChange: (Float) -> Unit,
     onDistanceChange: (Float) -> Unit,
     onFrameSelected: () -> Unit,
-    onResetCamera: () -> Unit
+    onResetCamera: () -> Unit,
+    savedViews: List<SavedCameraView> = emptyList(),
+    onSaveCameraView: () -> Unit = {},
+    onApplyCameraView: (String) -> Unit = {},
+    onDeleteCameraView: (String) -> Unit = {}
 ) {
     val isOrtho = camera.projection == CameraProjection.ORTHOGRAPHIC
 
@@ -382,6 +390,82 @@ fun CameraControlPanel(
                     color = TextSecondary,
                     maxLines = 1
                 )
+            }
+        }
+
+        // Saved Camera Views
+        Surface(
+            color = StudioSurfaceSolid,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioBorder)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = strings.savedViews,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    OutlinedButton(
+                        onClick = onSaveCameraView,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, StudioCyan),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("camera_save_view_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BookmarkAdd,
+                            contentDescription = strings.saveView,
+                            tint = StudioCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.saveView, style = MaterialTheme.typography.labelSmall, color = StudioCyan)
+                    }
+                }
+                savedViews.forEach { view ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onApplyCameraView(view.id) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("saved_camera_view_${view.id}")
+                    ) {
+                        Text(
+                            text = "${view.name} (${view.camera.azimuthDeg.roundToInt()}°, ${view.camera.elevationDeg.roundToInt()}°)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { onDeleteCameraView(view.id) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("delete_camera_view_${view.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = strings.remove,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

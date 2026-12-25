@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.model.CharacterEntity
+import com.example.model.JointConstraints
 import com.example.model.JointId
 import com.example.model.Vec3
 import kotlin.math.PI
@@ -18,13 +19,22 @@ object SkeletonIKSolver {
         built: BuiltCharacterScene,
         draggedJoint: JointId,
         targetWorldPos: Vec3,
-        prevWorldPos: Vec3
+        prevWorldPos: Vec3,
+        enforceConstraints: Boolean = true,
+        smoothFactor: Float = 0.62f
     ): CharacterEntity {
         if (ch.locked) return ch
 
-        return when (draggedJoint) {
+        val isFoot = draggedJoint == JointId.L_FOOT || draggedJoint == JointId.R_FOOT
+        val clampedTarget = if (isFoot && enforceConstraints) {
+            targetWorldPos.copy(y = targetWorldPos.y.coerceAtLeast(0.02f))
+        } else {
+            targetWorldPos
+        }
+
+        val solved = when (draggedJoint) {
             JointId.PELVIS -> {
-                val delta = targetWorldPos - prevWorldPos
+                val delta = clampedTarget - prevWorldPos
                 val nextPelvisY = (ch.pelvisOffsetY + delta.y / ch.scale.coerceAtLeast(0.2f))
                     .coerceIn(-0.55f, 0.72f)
                 val nextPos = Vec3(
@@ -35,10 +45,22 @@ object SkeletonIKSolver {
                 ch.copy(position = nextPos, pelvisOffsetY = nextPelvisY)
             }
 
-            JointId.L_HAND -> solveTwoBoneLimb(ch, built, isArm = true, isLeft = true, targetWorld = targetWorldPos)
-            JointId.R_HAND -> solveTwoBoneLimb(ch, built, isArm = true, isLeft = false, targetWorld = targetWorldPos)
-            JointId.L_FOOT -> solveTwoBoneLimb(ch, built, isArm = false, isLeft = true, targetWorld = targetWorldPos)
-            JointId.R_FOOT -> solveTwoBoneLimb(ch, built, isArm = false, isLeft = false, targetWorld = targetWorldPos)
+            JointId.L_HAND -> solveTwoBoneLimb(
+                ch, built, isArm = true, isLeft = true, targetWorld = clampedTarget,
+                enforceConstraints = enforceConstraints, smoothFactor = smoothFactor
+            )
+            JointId.R_HAND -> solveTwoBoneLimb(
+                ch, built, isArm = true, isLeft = false, targetWorld = clampedTarget,
+                enforceConstraints = enforceConstraints, smoothFactor = smoothFactor
+            )
+            JointId.L_FOOT -> solveTwoBoneLimb(
+                ch, built, isArm = false, isLeft = true, targetWorld = clampedTarget,
+                enforceConstraints = enforceConstraints, smoothFactor = smoothFactor
+            )
+            JointId.R_FOOT -> solveTwoBoneLimb(
+                ch, built, isArm = false, isLeft = false, targetWorld = clampedTarget,
+                enforceConstraints = enforceConstraints, smoothFactor = smoothFactor
+            )
 
             JointId.L_FOREARM -> solveSingleBoneAim(
                 ch = ch,
@@ -46,9 +68,9 @@ object SkeletonIKSolver {
                 drivenJoint = JointId.L_UPPER_ARM,
                 parentJoint = JointId.L_SHOULDER,
                 effectorJoint = JointId.L_FOREARM,
-                targetWorld = targetWorldPos,
-                minLimit = Vec3(-170f, -135f, -165f),
-                maxLimit = Vec3(120f, 135f, 80f)
+                targetWorld = clampedTarget,
+                damping = 0.78f,
+                enforceConstraints = enforceConstraints
             )
             JointId.R_FOREARM -> solveSingleBoneAim(
                 ch = ch,
@@ -56,9 +78,9 @@ object SkeletonIKSolver {
                 drivenJoint = JointId.R_UPPER_ARM,
                 parentJoint = JointId.R_SHOULDER,
                 effectorJoint = JointId.R_FOREARM,
-                targetWorld = targetWorldPos,
-                minLimit = Vec3(-170f, -135f, -80f),
-                maxLimit = Vec3(120f, 135f, 165f)
+                targetWorld = clampedTarget,
+                damping = 0.78f,
+                enforceConstraints = enforceConstraints
             )
 
             JointId.L_SHIN -> solveSingleBoneAim(
@@ -67,9 +89,9 @@ object SkeletonIKSolver {
                 drivenJoint = JointId.L_THIGH,
                 parentJoint = JointId.PELVIS,
                 effectorJoint = JointId.L_SHIN,
-                targetWorld = targetWorldPos,
-                minLimit = Vec3(-140f, -65f, -85f),
-                maxLimit = Vec3(85f, 65f, 35f)
+                targetWorld = clampedTarget,
+                damping = 0.78f,
+                enforceConstraints = enforceConstraints
             )
             JointId.R_SHIN -> solveSingleBoneAim(
                 ch = ch,
@@ -77,14 +99,15 @@ object SkeletonIKSolver {
                 drivenJoint = JointId.R_THIGH,
                 parentJoint = JointId.PELVIS,
                 effectorJoint = JointId.R_SHIN,
-                targetWorld = targetWorldPos,
-                minLimit = Vec3(-140f, -65f, -35f),
-                maxLimit = Vec3(85f, 65f, 85f)
+                targetWorld = clampedTarget,
+                damping = 0.78f,
+                enforceConstraints = enforceConstraints
             )
 
-            JointId.HEAD -> solveHeadChain(ch, built, targetWorldPos)
-            JointId.CHEST -> solveTorsoChain(ch, built, targetWorldPos, isChest = true)
-            JointId.SPINE -> solveTorsoChain(ch, built, targetWorldPos, isChest = false)
+            JointId.HEAD -> solveHeadChain(ch, built, clampedTarget, enforceConstraints)
+            JointId.NECK -> solveHeadChain(ch, built, clampedTarget, enforceConstraints)
+            JointId.CHEST -> solveTorsoChain(ch, built, clampedTarget, isChest = true, enforceConstraints = enforceConstraints)
+            JointId.SPINE -> solveTorsoChain(ch, built, clampedTarget, isChest = false, enforceConstraints = enforceConstraints)
 
             JointId.L_SHOULDER -> solveSingleBoneAim(
                 ch = ch,
@@ -92,10 +115,9 @@ object SkeletonIKSolver {
                 drivenJoint = JointId.L_SHOULDER,
                 parentJoint = JointId.CHEST,
                 effectorJoint = JointId.L_FOREARM,
-                targetWorld = targetWorldPos,
+                targetWorld = clampedTarget,
                 damping = 0.55f,
-                minLimit = Vec3(-30f, -35f, -45f),
-                maxLimit = Vec3(30f, 35f, 35f)
+                enforceConstraints = enforceConstraints
             )
             JointId.R_SHOULDER -> solveSingleBoneAim(
                 ch = ch,
@@ -103,14 +125,14 @@ object SkeletonIKSolver {
                 drivenJoint = JointId.R_SHOULDER,
                 parentJoint = JointId.CHEST,
                 effectorJoint = JointId.R_FOREARM,
-                targetWorld = targetWorldPos,
+                targetWorld = clampedTarget,
                 damping = 0.55f,
-                minLimit = Vec3(-30f, -35f, -35f),
-                maxLimit = Vec3(30f, 35f, 45f)
+                enforceConstraints = enforceConstraints
             )
 
             else -> ch
         }
+        return solved
     }
 
     private fun solveTwoBoneLimb(
@@ -118,7 +140,9 @@ object SkeletonIKSolver {
         built: BuiltCharacterScene,
         isArm: Boolean,
         isLeft: Boolean,
-        targetWorld: Vec3
+        targetWorld: Vec3,
+        enforceConstraints: Boolean,
+        smoothFactor: Float
     ): CharacterEntity {
         val side = if (isLeft) -1f else 1f
         val parentJoint = if (isArm) {
@@ -176,7 +200,7 @@ object SkeletonIKSolver {
         }
 
         val midRotMat = Mat3.fromAxisAngle(hingeLocal, flexRad)
-        val midEuler = midRotMat.toEulerYXZDeg()
+        val rawMidEuler = midRotMat.toEulerYXZDeg()
         val fBent = midRotMat * fRest
         val wLocal = (uRest * l1 + fBent * l2).normalized()
 
@@ -226,11 +250,43 @@ object SkeletonIKSolver {
 
         val parentRot = Mat3.fromGlMatrix4(parentMat)
         val localRot = parentRot.transposed() * worldRot
-        val upperEuler = localRot.toEulerYXZDeg()
+        val rawUpperEuler = localRot.toEulerYXZDeg()
+        val prevUpper = ch.jointRotations[upperId] ?: Vec3()
+        val prevMid = ch.jointRotations[midId] ?: Vec3()
+        val alpha = smoothFactor.coerceIn(0.25f, 1.0f)
+
+        val upperEuler = JointConstraints.clamp(
+            upperId,
+            lerpEulerDeg(prevUpper, rawUpperEuler, alpha),
+            enforceConstraints
+        )
+        val midEuler = JointConstraints.clamp(
+            midId,
+            lerpEulerDeg(prevMid, rawMidEuler, alpha),
+            enforceConstraints
+        )
 
         val updated = ch.jointRotations.toMutableMap().apply {
             put(upperId, upperEuler)
             put(midId, midEuler)
+            // Subtle clavicle follow-through when reaching overhead or far outward
+            if (isArm && rawDist > (l1 + l2) * 0.86f) {
+                val chestMat = built.jointTransforms[JointId.CHEST]
+                if (chestMat != null) {
+                    val chestPos = Math3D.transformPoint(chestMat, Vec3())
+                    val reachUp = ((targetWorld.y - chestPos.y) / (l1 + l2)).coerceIn(-0.6f, 1.0f)
+                    if (reachUp > 0.25f) {
+                        val shPrev = ch.jointRotations[parentJoint] ?: Vec3()
+                        val targetShZ = if (isLeft) -reachUp * 18f else reachUp * 18f
+                        val nextSh = JointConstraints.clamp(
+                            parentJoint,
+                            shPrev.copy(z = lerpAngleDeg(shPrev.z, targetShZ, 0.22f)),
+                            enforceConstraints
+                        )
+                        put(parentJoint, nextSh)
+                    }
+                }
+            }
         }
         return ch.copy(jointRotations = updated)
     }
@@ -243,8 +299,7 @@ object SkeletonIKSolver {
         effectorJoint: JointId,
         targetWorld: Vec3,
         damping: Float = 1.0f,
-        minLimit: Vec3? = null,
-        maxLimit: Vec3? = null
+        enforceConstraints: Boolean = true
     ): CharacterEntity {
         val parentMat = built.jointTransforms[parentJoint] ?: return ch
         val jointMat = built.jointTransforms[drivenJoint] ?: return ch
@@ -253,6 +308,7 @@ object SkeletonIKSolver {
         val jPos = Math3D.transformPoint(jointMat, Vec3())
         val ePos = Math3D.transformPoint(effectorMat, Vec3())
 
+        val limit = JointConstraints.limitFor(drivenJoint, enforceConstraints)
         val nextEuler = computeAimEuler(
             parentMat = parentMat,
             jointMat = jointMat,
@@ -260,8 +316,8 @@ object SkeletonIKSolver {
             effectorPos = ePos,
             targetWorld = targetWorld,
             damping = damping,
-            minLimit = minLimit,
-            maxLimit = maxLimit
+            minLimit = limit.min,
+            maxLimit = limit.max
         ) ?: return ch
 
         val updated = ch.jointRotations.toMutableMap().apply {
@@ -273,7 +329,8 @@ object SkeletonIKSolver {
     private fun solveHeadChain(
         ch: CharacterEntity,
         built: BuiltCharacterScene,
-        targetWorld: Vec3
+        targetWorld: Vec3,
+        enforceConstraints: Boolean
     ): CharacterEntity {
         val chestMat = built.jointTransforms[JointId.CHEST] ?: return ch
         val neckMat = built.jointTransforms[JointId.NECK] ?: return ch
@@ -283,6 +340,10 @@ object SkeletonIKSolver {
         val headTip = built.headCenter
         val updated = ch.jointRotations.toMutableMap()
 
+        val chestLim = JointConstraints.limitFor(JointId.CHEST, enforceConstraints)
+        val neckLim = JointConstraints.limitFor(JointId.NECK, enforceConstraints)
+        val headLim = JointConstraints.limitFor(JointId.HEAD, enforceConstraints)
+
         // Slight chest follow for deep reaches
         computeAimEuler(
             parentMat = spineMat,
@@ -291,8 +352,8 @@ object SkeletonIKSolver {
             effectorPos = headTip,
             targetWorld = targetWorld,
             damping = 0.22f,
-            minLimit = Vec3(-40f, -45f, -35f),
-            maxLimit = Vec3(45f, 45f, 35f)
+            minLimit = chestLim.min,
+            maxLimit = chestLim.max
         )?.let { updated[JointId.CHEST] = it }
 
         // Neck & head tilt/turn toward target
@@ -302,9 +363,9 @@ object SkeletonIKSolver {
             jointPos = Math3D.transformPoint(neckMat, Vec3()),
             effectorPos = headTip,
             targetWorld = targetWorld,
-            damping = 0.45f,
-            minLimit = Vec3(-35f, -45f, -30f),
-            maxLimit = Vec3(35f, 45f, 30f)
+            damping = 0.42f,
+            minLimit = neckLim.min,
+            maxLimit = neckLim.max
         )?.let { updated[JointId.NECK] = it }
 
         computeAimEuler(
@@ -313,9 +374,9 @@ object SkeletonIKSolver {
             jointPos = Math3D.transformPoint(headMat, Vec3()),
             effectorPos = headTip,
             targetWorld = targetWorld,
-            damping = 0.65f,
-            minLimit = Vec3(-45f, -55f, -35f),
-            maxLimit = Vec3(45f, 55f, 35f)
+            damping = 0.62f,
+            minLimit = headLim.min,
+            maxLimit = headLim.max
         )?.let { updated[JointId.HEAD] = it }
 
         return ch.copy(jointRotations = updated)
@@ -325,7 +386,8 @@ object SkeletonIKSolver {
         ch: CharacterEntity,
         built: BuiltCharacterScene,
         targetWorld: Vec3,
-        isChest: Boolean
+        isChest: Boolean,
+        enforceConstraints: Boolean
     ): CharacterEntity {
         val pelvisMat = built.jointTransforms[JointId.PELVIS] ?: return ch
         val spineMat = built.jointTransforms[JointId.SPINE] ?: return ch
@@ -336,6 +398,9 @@ object SkeletonIKSolver {
         val chestMid = Math3D.transformPoint(chestMat, Vec3())
         val updated = ch.jointRotations.toMutableMap()
 
+        val spineLim = JointConstraints.limitFor(JointId.SPINE, enforceConstraints)
+        val chestLim = JointConstraints.limitFor(JointId.CHEST, enforceConstraints)
+
         if (isChest) {
             computeAimEuler(
                 parentMat = pelvisMat,
@@ -343,9 +408,9 @@ object SkeletonIKSolver {
                 jointPos = Math3D.transformPoint(spineMat, Vec3()),
                 effectorPos = chestTop,
                 targetWorld = targetWorld,
-                damping = 0.58f,
-                minLimit = Vec3(-45f, -45f, -38f),
-                maxLimit = Vec3(55f, 45f, 38f)
+                damping = 0.52f,
+                minLimit = spineLim.min,
+                maxLimit = spineLim.max
             )?.let { updated[JointId.SPINE] = it }
 
             computeAimEuler(
@@ -354,9 +419,9 @@ object SkeletonIKSolver {
                 jointPos = chestMid,
                 effectorPos = chestTop,
                 targetWorld = targetWorld,
-                damping = 0.48f,
-                minLimit = Vec3(-40f, -45f, -35f),
-                maxLimit = Vec3(50f, 45f, 35f)
+                damping = 0.45f,
+                minLimit = chestLim.min,
+                maxLimit = chestLim.max
             )?.let { updated[JointId.CHEST] = it }
         } else {
             computeAimEuler(
@@ -365,14 +430,27 @@ object SkeletonIKSolver {
                 jointPos = Math3D.transformPoint(spineMat, Vec3()),
                 effectorPos = chestMid,
                 targetWorld = targetWorld,
-                damping = 0.72f,
-                minLimit = Vec3(-45f, -45f, -38f),
-                maxLimit = Vec3(55f, 45f, 38f)
+                damping = 0.65f,
+                minLimit = spineLim.min,
+                maxLimit = spineLim.max
             )?.let { updated[JointId.SPINE] = it }
         }
 
         return ch.copy(jointRotations = updated)
     }
+
+    private fun lerpAngleDeg(from: Float, to: Float, t: Float): Float {
+        var diff = (to - from) % 360f
+        if (diff > 180f) diff -= 360f
+        if (diff < -180f) diff += 360f
+        return from + diff * t
+    }
+
+    private fun lerpEulerDeg(from: Vec3, to: Vec3, t: Float): Vec3 = Vec3(
+        lerpAngleDeg(from.x, to.x, t),
+        lerpAngleDeg(from.y, to.y, t),
+        lerpAngleDeg(from.z, to.z, t)
+    )
 
     private fun computeAimEuler(
         parentMat: FloatArray,

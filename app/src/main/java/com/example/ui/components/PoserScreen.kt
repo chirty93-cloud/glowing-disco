@@ -70,6 +70,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.PoserUiState
 import com.example.viewmodel.PoserViewModel
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -149,7 +150,15 @@ fun PoserScreen(
                     onRemove = viewModel::removeSelected,
                     onTogglePlaceholder3D = viewModel::toggleComposePlaceholderViewer,
                     onToggleSkeletonDrag = viewModel::toggleSkeletonDragMode,
-                    onConvertPropToMain = viewModel::convertPropToRiggedMain
+                    onConvertPropToMain = viewModel::convertPropToRiggedMain,
+                    onSaveScene = { viewModel.saveScene(context) },
+                    onLoadScene = { viewModel.loadScene(context) },
+                    onExportPng = {
+                        viewportProjector.requestCapturePng?.invoke { bitmap ->
+                            viewModel.handleCapturedPng(context, bitmap)
+                        }
+                    },
+                    onToggleShadows = viewModel::toggleShadows
                 )
 
                 // Skeleton Drag Mode floating HUD strip
@@ -335,7 +344,9 @@ fun PoserScreen(
                                     onApplyPose = viewModel::applyBodyPose,
                                     onSaveCurrentStance = viewModel::saveCurrentStance,
                                     onApplySavedStance = viewModel::applySavedStance,
-                                    onDeleteSavedStance = viewModel::deleteSavedStance
+                                    onDeleteSavedStance = viewModel::deleteSavedStance,
+                                    onMirrorPose = viewModel::mirrorPose,
+                                    onSnapToFloor = viewModel::snapSelectedToFloor
                                 )
                                 SideMenu.BODY_SHAPE_MENU -> BodyShapePanel(
                                     uiState = uiState,
@@ -343,6 +354,7 @@ fun PoserScreen(
                                     onApplyPreset = viewModel::applyBodyShapePreset,
                                     onSelectMeshStyle = viewModel::setBodyMeshStyle,
                                     onProportionsChange = viewModel::setBodyProportions,
+                                    onBodyMorphsChange = viewModel::setBodyMorphs,
                                     onResetBodyShape = viewModel::resetBodyShape,
                                     onBeginHistory = viewModel::beginHistoryBatch,
                                     onEndHistory = viewModel::endHistoryBatch
@@ -387,7 +399,11 @@ fun PoserScreen(
                                     onFovChange = viewModel::setPerspectiveFov,
                                     onDistanceChange = viewModel::setCameraDistance,
                                     onFrameSelected = viewModel::frameSelected,
-                                    onResetCamera = viewModel::resetCamera
+                                    onResetCamera = viewModel::resetCamera,
+                                    savedViews = uiState.savedCameraViews,
+                                    onSaveCameraView = viewModel::saveCameraView,
+                                    onApplyCameraView = viewModel::applyCameraView,
+                                    onDeleteCameraView = viewModel::deleteCameraView
                                 )
                                 SideMenu.BRIGHTNESS_MENU -> BrightnessMenuContent(
                                     brightness = uiState.light.brightness,
@@ -402,7 +418,16 @@ fun PoserScreen(
                                     onGiStrengthChange = viewModel::setGiStrength,
                                     onDirectionChange = viewModel::setLightDirection,
                                     onBeginHistory = viewModel::beginHistoryBatch,
-                                    onEndHistory = viewModel::endHistoryBatch
+                                    onEndHistory = viewModel::endHistoryBatch,
+                                    activeTimeOfDay = uiState.light.timeOfDay,
+                                    showShadows = uiState.light.showShadows,
+                                    extraLights = uiState.light.extraLights,
+                                    onSelectTimeOfDay = viewModel::applyTimeOfDayPreset,
+                                    onToggleShadows = viewModel::toggleShadows,
+                                    onAddExtraLight = viewModel::addExtraLight,
+                                    onToggleExtraLight = viewModel::toggleExtraLight,
+                                    onUpdateExtraLightIntensity = viewModel::updateExtraLightIntensity,
+                                    onRemoveExtraLight = viewModel::removeExtraLight
                                 )
                                 SideMenu.MATERIAL_MENU -> if (
                                     uiState.selectedPart == SelectedPart.MODEL ||
@@ -417,7 +442,8 @@ fun PoserScreen(
                                         onColorChange = viewModel::updateSelectedColor,
                                         onBeginHistory = viewModel::beginHistoryBatch,
                                         onEndHistory = viewModel::endHistoryBatch,
-                                        onCommitSwatchHistory = viewModel::commitHistorySnapshot
+                                        onCommitSwatchHistory = viewModel::commitHistorySnapshot,
+                                        onMaterialChange = viewModel::updateSelectedMaterial
                                     )
                                 }
                                 SideMenu.HAIR_MENU -> if (
@@ -444,7 +470,10 @@ fun PoserScreen(
                                         onResetJoint = viewModel::resetJoint,
                                         onResetAll = viewModel::resetAllJoints,
                                         onBeginHistory = viewModel::beginHistoryBatch,
-                                        onEndHistory = viewModel::endHistoryBatch
+                                        onEndHistory = viewModel::endHistoryBatch,
+                                        onMirrorPose = viewModel::mirrorPose,
+                                        onSnapToFloor = viewModel::snapSelectedToFloor,
+                                        onToggleConstraints = viewModel::toggleJointConstraints
                                     )
                                 }
                                 SideMenu.IMPORT_MODEL_MENU -> ImportModelPanel(
@@ -455,6 +484,21 @@ fun PoserScreen(
                                     onAddImportedProp = viewModel::addImportedProp,
                                     onRemoveImportedAsset = viewModel::removeImportedAsset,
                                     onClearError = viewModel::clearImportError
+                                )
+                                SideMenu.SCENES_MENU -> ScenesPanel(
+                                    strings = strings,
+                                    sceneSlots = uiState.sceneSlots,
+                                    activeSlotId = uiState.activeSceneSlotId,
+                                    onSaveNewSlot = { name -> viewModel.saveNewSceneSlot(context, name) },
+                                    onOverwriteSlot = { slotId -> viewModel.overwriteSceneSlot(context, slotId) },
+                                    onLoadSlot = { slotId -> viewModel.loadSceneSlot(context, slotId) },
+                                    onRenameSlot = { slotId, newName -> viewModel.renameSceneSlot(context, slotId, newName) },
+                                    onDeleteSlot = { slotId -> viewModel.deleteSceneSlot(context, slotId) },
+                                    onExportPng = {
+                                        viewportProjector.requestCapturePng?.invoke { bitmap ->
+                                            viewModel.handleCapturedPng(context, bitmap)
+                                        }
+                                    }
                                 )
                                 SideMenu.NONE, SideMenu.PROPS_MENU -> Unit
                             }
@@ -534,6 +578,37 @@ fun PoserScreen(
                         color = if (uiState.previewMode) StudioCyan else TextPrimary
                     )
                 }
+            }
+        }
+
+        // Transient Action Toast / Feedback Pill (Save, Load, PNG Export, Mirror, Ground)
+        LaunchedEffect(uiState.statusMessage) {
+            if (uiState.statusMessage != null) {
+                delay(2200)
+                viewModel.clearStatusMessage()
+            }
+        }
+        AnimatedVisibility(
+            visible = uiState.statusMessage != null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 2 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 2 }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 84.dp)
+        ) {
+            Surface(
+                color = StudioSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, StudioCyan),
+                modifier = Modifier.testTag("studio_toast_pill")
+            ) {
+                Text(
+                    text = uiState.statusMessage.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioCyan,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
             }
         }
 

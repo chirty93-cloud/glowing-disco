@@ -125,7 +125,8 @@ fun AddObjectMenuContent(
                         assetPath = model.assetPath,
                         label = model.label(strings),
                         testTag = "add_model_${model.key}",
-                        onClick = { onAddCharacter(model) }
+                        onClick = { onAddCharacter(model) },
+                        thumbnailContent = { CharacterThumbnailCanvas(model) }
                     )
                 }
             }
@@ -182,7 +183,8 @@ fun AddObjectMenuContent(
                         assetPath = prop.assetPath,
                         label = prop.label(strings),
                         testTag = "add_prop_${prop.key}",
-                        onClick = { onAddProp(prop) }
+                        onClick = { onAddProp(prop) },
+                        thumbnailContent = { PropThumbnailCanvas(prop) }
                     )
                 }
             }
@@ -304,7 +306,8 @@ fun ReplaceModelMenuContent(
                     assetPath = model.assetPath,
                     label = model.label(strings),
                     testTag = "replace_model_${model.key}",
-                    onClick = { onReplaceModel(model) }
+                    onClick = { onReplaceModel(model) },
+                    thumbnailContent = { CharacterThumbnailCanvas(model) }
                 )
             }
         }
@@ -376,7 +379,9 @@ fun PosePresetMenuContent(
     onApplyPose: (Int) -> Unit,
     onSaveCurrentStance: () -> Unit,
     onApplySavedStance: (String) -> Unit,
-    onDeleteSavedStance: (String) -> Unit
+    onDeleteSavedStance: (String) -> Unit,
+    onMirrorPose: () -> Unit = {},
+    onSnapToFloor: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SideMenuHeader(title = strings.quickPoses)
@@ -402,6 +407,47 @@ fun PosePresetMenuContent(
                 color = StudioCyan
             )
         }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedButton(
+                onClick = onMirrorPose,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("pose_mirror_button")
+            ) {
+                Text(
+                    text = strings.mirrorPose,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onSnapToFloor,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("pose_snap_floor_button")
+            ) {
+                Text(
+                    text = strings.snapToFloor,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
@@ -410,7 +456,7 @@ fun PosePresetMenuContent(
             contentPadding = PaddingValues(vertical = 4.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 360.dp)
+                .heightIn(max = 320.dp)
                 .testTag("quick_poses_grid")
         ) {
             if (savedStances.isNotEmpty()) {
@@ -444,13 +490,12 @@ fun PosePresetMenuContent(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(1.2f)
+                                    .aspectRatio(1.1f)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AccessibilityNew,
-                                    contentDescription = stance.name,
-                                    tint = if (isSelected) StudioCyan else TextSecondary,
-                                    modifier = Modifier.size(34.dp)
+                                BodyPoseThumbnailCanvas(
+                                    jointRotations = stance.jointRotations,
+                                    pelvisOffsetY = stance.pelvisOffsetY,
+                                    selected = isSelected
                                 )
                                 IconButton(
                                     onClick = { onDeleteSavedStance(stance.id) },
@@ -484,12 +529,14 @@ fun PosePresetMenuContent(
             }
 
             items(PosePresets.bodyPoses, key = { it.index }) { pose ->
+                val isSelected = activePoseId == "preset_${pose.index}"
                 StudioItemCard(
                     assetPath = pose.assetPath,
                     label = pose.name,
-                    selected = activePoseId == "preset_${pose.index}",
+                    selected = isSelected,
                     testTag = "body_pose_${pose.index}",
-                    onClick = { onApplyPose(pose.index) }
+                    onClick = { onApplyPose(pose.index) },
+                    thumbnailContent = { BodyPosePresetThumbnail(pose, selected = isSelected) }
                 )
             }
         }
@@ -517,7 +564,8 @@ fun HairMenuContent(
                     assetPath = style.assetPath,
                     label = style.displayTag,
                     testTag = "hair_style_${style.key}",
-                    onClick = { onSelectHair(style) }
+                    onClick = { onSelectHair(style) },
+                    thumbnailContent = { HairStyleThumbnailCanvas(style) }
                 )
             }
         }

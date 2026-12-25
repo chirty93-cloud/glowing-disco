@@ -63,7 +63,7 @@ object ModelLoader {
 
     private const val MAX_IMPORT_BYTES = 48L * 1024L * 1024L
 
-    fun loadFromUri(context: Context, uri: Uri): Result<ImportedMeshAsset> = runCatching {
+    fun readUriBytes(context: Context, uri: Uri): Result<Pair<String, ByteArray>> = runCatching {
         val resolver = context.contentResolver
         val rawName = queryDisplayName(context, uri) ?: "Imported_Model"
         val bytes = resolver.openInputStream(uri)?.use { input ->
@@ -85,8 +85,13 @@ object ModelLoader {
         if (bytes.isEmpty()) {
             throw IllegalArgumentException("Selected file is empty.")
         }
-        parseBytes(bytes, rawName)
+        rawName to bytes
     }
+
+    fun loadFromUri(context: Context, uri: Uri): Result<ImportedMeshAsset> =
+        readUriBytes(context, uri).mapCatching { (rawName, bytes) ->
+            parseBytes(bytes, rawName)
+        }
 
     fun loadFromAssetsFolder(
         context: Context,

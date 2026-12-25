@@ -15,6 +15,9 @@ import kotlin.math.hypot
 class ViewportProjector {
     @Volatile
     var projectScreenToGround: ((Float, Float) -> com.example.model.Vec3)? = null
+
+    @Volatile
+    var requestCapturePng: (((android.graphics.Bitmap?) -> Unit) -> Unit)? = null
 }
 
 @SuppressLint("ClickableViewAccessibility")
@@ -47,14 +50,25 @@ fun PoserGLView(
 
     LaunchedEffect(projector, renderer) {
         projector?.projectScreenToGround = { sx, sy -> renderer.screenToGround(sx, sy) }
+        projector?.requestCapturePng = { cb -> renderer.requestCapture(cb) }
     }
 
     LaunchedEffect(renderSnapshot) {
         renderer.snapshot = renderSnapshot
     }
 
-    DisposableEffect(glView) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(glView, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> glView.onResume()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> glView.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             glView.onPause()
         }
     }

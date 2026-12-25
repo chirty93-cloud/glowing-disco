@@ -44,10 +44,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import com.example.i18n.StudioStrings
+import com.example.model.ExtraLightEntity
+import com.example.model.PbrMaterial
 import com.example.model.PosePresets
 import com.example.model.RgbColor
+import com.example.model.SceneLightType
 import com.example.model.SelectedPart
+import com.example.model.TimeOfDayPreset
 import com.example.model.Vec3
 import com.example.model.kelvinToRgb
 import com.example.ui.theme.StudioBorder
@@ -205,7 +216,16 @@ fun BrightnessMenuContent(
     onGiStrengthChange: (Float) -> Unit,
     onDirectionChange: (Float, Float) -> Unit,
     onBeginHistory: (String) -> Unit,
-    onEndHistory: () -> Unit
+    onEndHistory: () -> Unit,
+    activeTimeOfDay: TimeOfDayPreset = TimeOfDayPreset.STUDIO,
+    showShadows: Boolean = true,
+    extraLights: List<ExtraLightEntity> = emptyList(),
+    onSelectTimeOfDay: (TimeOfDayPreset) -> Unit = {},
+    onToggleShadows: () -> Unit = {},
+    onAddExtraLight: (SceneLightType) -> Unit = {},
+    onToggleExtraLight: (String) -> Unit = {},
+    onUpdateExtraLightIntensity: (String, Float) -> Unit = { _, _ -> },
+    onRemoveExtraLight: (String) -> Unit = {}
 ) {
     val tintRgb = remember(colorTemperatureK) { kelvinToRgb(colorTemperatureK) }
     val tintColor = Color(tintRgb.r, tintRgb.g, tintRgb.b)
@@ -215,6 +235,65 @@ fun BrightnessMenuContent(
         modifier = Modifier.verticalScroll(rememberScrollState())
     ) {
         SideMenuHeader(title = strings.lighting)
+
+        // Time-of-day sky presets & shadows toggle
+        Surface(
+            color = StudioSurfaceSolid,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioBorder)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(10.dp)
+            ) {
+                Text(
+                    text = strings.timeOfDay,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TimeOfDayPreset.entries.forEach { preset ->
+                        val active = activeTimeOfDay == preset
+                        OutlinedButton(
+                            onClick = { onSelectTimeOfDay(preset) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (active) StudioCyan else StudioBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (active) StudioCyanContainer else Color.Transparent,
+                                contentColor = if (active) StudioCyan else TextPrimary
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("tod_${preset.name.lowercase()}")
+                        ) {
+                            Text(preset.label, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = strings.shadows,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary
+                    )
+                    Switch(
+                        checked = showShadows,
+                        onCheckedChange = { onToggleShadows() },
+                        colors = SwitchDefaults.colors(checkedTrackColor = StudioCyan),
+                        modifier = Modifier.testTag("switch_shadows")
+                    )
+                }
+            }
+        }
 
         // Intensity & GI Strength card
         Surface(
@@ -413,6 +492,115 @@ fun BrightnessMenuContent(
                 )
             }
         }
+
+        // Multi-Light Studio Setup (up to 4 extra Point / Spot / Sun lights)
+        Surface(
+            color = StudioSurfaceSolid,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioBorder)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${strings.extraLights} (${extraLights.size}/4)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    if (extraLights.size < 4) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(SceneLightType.POINT, SceneLightType.SPOT).forEach { lType ->
+                                OutlinedButton(
+                                    onClick = { onAddExtraLight(lType) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, StudioCyan),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("add_light_${lType.name.lowercase()}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = strings.addLight,
+                                        tint = StudioCyan,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(lType.label, style = MaterialTheme.typography.labelSmall, color = StudioCyan)
+                                }
+                            }
+                        }
+                    }
+                }
+                extraLights.forEach { lightItem ->
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onToggleExtraLight(lightItem.id) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (lightItem.enabled) Color(lightItem.color.r, lightItem.color.g, lightItem.color.b)
+                                            else Color.Gray
+                                        )
+                                )
+                                Text(
+                                    text = "${lightItem.name} (${lightItem.type.label})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (lightItem.enabled) TextPrimary else TextSecondary
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveExtraLight(lightItem.id) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("remove_light_${lightItem.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = strings.remove,
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        if (lightItem.enabled) {
+                            AxisSliderRow(
+                                axisLabel = "Int",
+                                value = lightItem.intensity,
+                                valueRange = 0f..2.5f,
+                                testTag = "slider_extra_light_${lightItem.id}",
+                                onValueChange = { onUpdateExtraLightIntensity(lightItem.id, it) },
+                                onValueChangeFinished = onEndHistory
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -425,8 +613,14 @@ fun MaterialMenuContent(
     onColorChange: (RgbColor) -> Unit,
     onBeginHistory: (String) -> Unit,
     onEndHistory: () -> Unit,
-    onCommitSwatchHistory: (String) -> Unit
+    onCommitSwatchHistory: (String) -> Unit,
+    onMaterialChange: (PbrMaterial) -> Unit = {}
 ) {
+    val activeMaterial: PbrMaterial = if (uiState.selectedPart == SelectedPart.MODEL) {
+        uiState.selectedProp?.material ?: PbrMaterial()
+    } else {
+        uiState.selectedCharacter?.material ?: PbrMaterial()
+    }
     val activeColor: RgbColor = when {
         uiState.selectedPart == SelectedPart.MODEL -> uiState.selectedProp?.color ?: RgbColor()
         uiState.selectedPart == SelectedPart.HEAD || uiState.selectedPart == SelectedPart.HAIR || !uiState.materialEditBody ->
@@ -608,6 +802,46 @@ fun MaterialMenuContent(
                         )
                     }
                 }
+            }
+        }
+
+        // PBR Roughness & Metallic Controls
+        Surface(
+            color = StudioSurfaceSolid,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioBorder)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(10.dp)
+            ) {
+                Text(
+                    text = "${strings.roughness} / ${strings.metallic}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+                AxisSliderRow(
+                    axisLabel = "Rgh",
+                    value = activeMaterial.roughness,
+                    valueRange = 0.08f..1.0f,
+                    testTag = "slider_material_roughness",
+                    onValueChange = {
+                        onBeginHistory(strings.roughness)
+                        onMaterialChange(activeMaterial.copy(roughness = it))
+                    },
+                    onValueChangeFinished = onEndHistory
+                )
+                AxisSliderRow(
+                    axisLabel = "Met",
+                    value = activeMaterial.metallic,
+                    valueRange = 0.0f..1.0f,
+                    testTag = "slider_material_metallic",
+                    onValueChange = {
+                        onBeginHistory(strings.metallic)
+                        onMaterialChange(activeMaterial.copy(metallic = it))
+                    },
+                    onValueChangeFinished = onEndHistory
+                )
             }
         }
     }

@@ -1,9 +1,14 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.PersistedSceneData
+import com.example.data.SceneRepository
+import com.example.data.SceneSlotMeta
+import com.example.data.StudioLibraryData
 import com.example.engine.ImportedMeshAsset
 import com.example.engine.Math3D
 import com.example.engine.ModelLoader
@@ -14,25 +19,32 @@ import com.example.engine.SkeletonIKSolver
 import com.example.engine.StudioRenderSnapshot
 import com.example.i18n.AppLanguage
 import com.example.model.BodyMeshStyle
+import com.example.model.BodyMorphs
 import com.example.model.BodyProportions
 import com.example.model.CameraPreset
 import com.example.model.CameraProjection
 import com.example.model.CameraSettings
 import com.example.model.CharacterEntity
 import com.example.model.CharacterType
+import com.example.model.ExtraLightEntity
 import com.example.model.HairStyle
 import com.example.model.HandFingerState
+import com.example.model.JointConstraints
 import com.example.model.JointId
 import com.example.model.LightSettings
 import com.example.model.ManipulatorMode
+import com.example.model.PbrMaterial
 import com.example.model.PosePresets
 import com.example.model.PropEntity
 import com.example.model.PropType
 import com.example.model.RgbColor
+import com.example.model.SavedCameraView
 import com.example.model.SavedStance
+import com.example.model.SceneLightType
 import com.example.model.SceneSnapshot
 import com.example.model.SelectedPart
 import com.example.model.SideMenu
+import com.example.model.TimeOfDayPreset
 import com.example.model.Vec3
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -51,9 +63,10 @@ data class PoserUiState(
     val characters: List<CharacterEntity> = listOf(
         CharacterEntity(
             id = "char_initial",
-            type = CharacterType.ANIME_KYO_FEMALE,
-            hairStyle = HairStyle.MIKU,
-            hairColor = RgbColor(0.24f, 0.76f, 0.82f),
+            type = CharacterType.FEMALE_NEW,
+            bodyColor = CharacterType.FEMALE_NEW.defaultSkinColor,
+            hairStyle = CharacterType.FEMALE_NEW.defaultHair,
+            hairColor = CharacterType.FEMALE_NEW.defaultHairColor,
             jointRotations = PosePresets.bodyPoses[0].jointRotations
         )
     ),
@@ -83,12 +96,17 @@ data class PoserUiState(
     val isLoadingOverlayVisible: Boolean = true,
     val showComposePlaceholderViewer: Boolean = false,
     val savedStances: List<SavedStance> = emptyList(),
+    val savedCameraViews: List<SavedCameraView> = emptyList(),
+    val statusMessage: String? = null,
     val activePoseId: String? = "preset_0",
     val importedMeshes: Map<String, ImportedMeshAsset> = emptyMap(),
     val isImportingModel: Boolean = false,
     val importError: String? = null,
     val skeletonDragMode: Boolean = false,
-    val activeSkeletonJoint: JointId? = null
+    val activeSkeletonJoint: JointId? = null,
+    val enforceJointConstraints: Boolean = true,
+    val sceneSlots: List<SceneSlotMeta> = emptyList(),
+    val activeSceneSlotId: String? = null
 ) {
     val selectedCharacter: CharacterEntity?
         get() = characters.firstOrNull { it.id == selectedEntityId }
@@ -127,6 +145,7 @@ class PoserViewModel : ViewModel() {
     private var inContinuousBatch = false
     private var prevSkeletonTargetWorld: Vec3? = null
     private var preparedModelsLoaded = false
+    private var appContextRef: Context? = null
 
     @Volatile
     private var reportedEngineProgress = 0.1f
@@ -157,18 +176,25 @@ class PoserViewModel : ViewModel() {
     }
 
     fun loadPreparedModels(context: Context) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
         if (preparedModelsLoaded) return
         preparedModelsLoaded = true
-        val appContext = context.applicationContext
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                ModelLoader.loadFromAssetsFolder(appContext, "models")
+            val (result, cachedAssets, slots, library) = withContext(Dispatchers.IO) {
+                val bundled = ModelLoader.loadFromAssetsFolder(appContext, "models")
+                val cached = SceneRepository.loadCachedImportedModels(appContext)
+                val savedSlots = SceneRepository.listSceneSlots(appContext)
+                val lib = SceneRepository.loadStudioLibrary(appContext)
+                Quadruple(bundled, cached, savedSlots, lib)
             }
-            if (result.assets.isEmpty() && result.errors.isEmpty()) return@launch
 
             _uiState.update { cur ->
                 val mergedMeshes = cur.importedMeshes.toMutableMap()
                 result.assets.forEach { asset ->
+                    mergedMeshes[asset.id] = asset
+                }
+                cachedAssets.forEach { asset ->
                     mergedMeshes[asset.id] = asset
                 }
                 val autoMainAsset = result.assets.firstOrNull {
@@ -190,15 +216,33 @@ class PoserViewModel : ViewModel() {
                     } else cur.characters
                 } else cur.characters
 
+                val mergedViews = if (library != null && cur.savedCameraViews.isEmpty()) {
+                    library.savedViews
+                } else cur.savedCameraViews
+
+                val mergedStances = if (library != null && cur.savedStances.isEmpty()) {
+                    library.savedStances
+                } else cur.savedStances
+
                 cur.copy(
                     importedMeshes = mergedMeshes,
                     characters = updatedCharacters,
+                    sceneSlots = slots,
+                    savedCameraViews = mergedViews,
+                    savedStances = mergedStances,
                     activePoseId = if (autoMainAsset != null && updatedCharacters != cur.characters) null else cur.activePoseId,
                     importError = result.errors.firstOrNull() ?: cur.importError
                 )
             }
         }
     }
+
+    private data class Quadruple<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D
+    )
 
     fun toggleComposePlaceholderViewer() {
         _uiState.update { it.copy(showComposePlaceholderViewer = !it.showComposePlaceholderViewer) }
@@ -409,8 +453,9 @@ class PoserViewModel : ViewModel() {
                 id = "char_${UUID.randomUUID().toString().take(8)}",
                 type = type,
                 position = Vec3(offset, 0f, 0f),
-                hairStyle = if (type == CharacterType.MAN || type == CharacterType.ANIME_KYO_MALE) HairStyle.NARUTO else HairStyle.MIKU,
-                hairColor = RgbColor(0.28f, 0.32f, 0.42f),
+                bodyColor = type.defaultSkinColor,
+                hairStyle = type.defaultHair,
+                hairColor = type.defaultHairColor,
                 jointRotations = PosePresets.bodyPoses[0].jointRotations
             )
             cur.copy(
@@ -470,10 +515,15 @@ class PoserViewModel : ViewModel() {
     fun importModelFromUri(context: Context, uri: Uri) {
         if (_uiState.value.isImportingModel) return
         val appContext = context.applicationContext
+        appContextRef = appContext
         _uiState.update { it.copy(isImportingModel = true, importError = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                ModelLoader.loadFromUri(appContext, uri)
+                ModelLoader.readUriBytes(appContext, uri).mapCatching { (rawName, bytes) ->
+                    val asset = ModelLoader.parseBytes(bytes, rawName)
+                    SceneRepository.cacheImportedModel(appContext, asset, bytes, rawName)
+                    asset
+                }
             }
             result.fold(
                 onSuccess = { asset ->
@@ -539,6 +589,13 @@ class PoserViewModel : ViewModel() {
 
     fun removeImportedAsset(meshId: String) {
         endHistoryBatch()
+        val assetToRemove = _uiState.value.importedMeshes[meshId] ?: return
+        if (assetToRemove.isBundled) return
+        appContextRef?.let { ctx ->
+            viewModelScope.launch {
+                SceneRepository.deleteCachedImportedModel(ctx, meshId)
+            }
+        }
         _uiState.update { cur ->
             val asset = cur.importedMeshes[meshId] ?: return@update cur
             if (asset.isBundled) return@update cur
@@ -782,6 +839,20 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    private fun persistStudioLibrary() {
+        val ctx = appContextRef ?: return
+        val cur = _uiState.value
+        viewModelScope.launch {
+            SceneRepository.saveStudioLibrary(
+                ctx,
+                StudioLibraryData(
+                    savedViews = cur.savedCameraViews,
+                    savedStances = cur.savedStances
+                )
+            )
+        }
+    }
+
     fun saveCurrentStance() {
         _uiState.update { cur ->
             val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
@@ -798,6 +869,7 @@ class PoserViewModel : ViewModel() {
                 activePoseId = stanceId
             )
         }
+        persistStudioLibrary()
     }
 
     fun applySavedStance(stanceId: String) {
@@ -834,6 +906,7 @@ class PoserViewModel : ViewModel() {
                 activePoseId = if (cur.activePoseId == stanceId) null else cur.activePoseId
             )
         }
+        persistStudioLibrary()
     }
 
     fun applyHandPose(poseIndex: Int, left: Boolean) {
@@ -980,12 +1053,34 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    fun setBodyMorphs(morphs: BodyMorphs) {
+        _uiState.update { cur ->
+            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
+            if (ch.locked) return@update cur
+            val clamped = BodyMorphs(
+                muscle = morphs.muscle.coerceIn(0f, 1f),
+                weight = morphs.weight.coerceIn(0f, 1f),
+                skinny = morphs.skinny.coerceIn(0f, 1f)
+            )
+            cur.copy(
+                selectedEntityId = ch.id,
+                characters = cur.characters.map {
+                    if (it.id == ch.id) it.copy(bodyMorphs = clamped) else it
+                }
+            )
+        }
+    }
+
     fun resetBodyShape() {
         endHistoryBatch()
         _uiState.update { cur ->
             val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
             if (ch.locked) return@update cur
-            if (ch.bodyShapePresetId == null && ch.bodyMeshStyleOverride == null && ch.bodyProportionsOverride == null) {
+            if (ch.bodyShapePresetId == null &&
+                ch.bodyMeshStyleOverride == null &&
+                ch.bodyProportionsOverride == null &&
+                ch.bodyMorphs == BodyMorphs()
+            ) {
                 return@update cur
             }
             pushHistory(cur, "Reset Body Shape")
@@ -996,7 +1091,8 @@ class PoserViewModel : ViewModel() {
                         it.copy(
                             bodyShapePresetId = null,
                             bodyMeshStyleOverride = null,
-                            bodyProportionsOverride = null
+                            bodyProportionsOverride = null,
+                            bodyMorphs = BodyMorphs()
                         )
                     } else it
                 }
@@ -1037,6 +1133,25 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    fun updateSelectedMaterial(material: PbrMaterial) {
+        val clamped = PbrMaterial(
+            roughness = material.roughness.coerceIn(0.08f, 1.0f),
+            metallic = material.metallic.coerceIn(0.0f, 1.0f)
+        )
+        _uiState.update { cur ->
+            val selId = cur.selectedEntityId ?: return@update cur
+            if (cur.selectedPart == SelectedPart.MODEL) {
+                cur.copy(
+                    props = cur.props.map { if (it.id == selId) it.copy(material = clamped) else it }
+                )
+            } else {
+                cur.copy(
+                    characters = cur.characters.map { if (it.id == selId) it.copy(material = clamped) else it }
+                )
+            }
+        }
+    }
+
     fun commitHistorySnapshot(label: String = "") {
         pushHistory(_uiState.value, label)
         _uiState.update { it.withHistoryMeta() }
@@ -1070,25 +1185,25 @@ class PoserViewModel : ViewModel() {
         }
     }
 
+    fun toggleJointConstraints() {
+        _uiState.update { cur ->
+            cur.copy(enforceJointConstraints = !cur.enforceJointConstraints)
+        }
+    }
+
     fun setJointRotation(jointId: JointId, eulerDeg: Vec3) {
         _uiState.update { cur ->
             val selId = cur.selectedEntityId ?: return@update cur
             val ch = cur.characters.firstOrNull { it.id == selId } ?: return@update cur
             if (ch.locked) return@update cur
+            val clamped = JointConstraints.clamp(jointId, eulerDeg, cur.enforceJointConstraints)
             cur.copy(
                 selectedJoint = jointId,
                 activePoseId = null,
                 characters = cur.characters.map {
                     if (it.id == selId) {
                         val updated = it.jointRotations.toMutableMap().apply {
-                            put(
-                                jointId,
-                                Vec3(
-                                    eulerDeg.x.coerceIn(-180f, 180f),
-                                    eulerDeg.y.coerceIn(-180f, 180f),
-                                    eulerDeg.z.coerceIn(-180f, 180f)
-                                )
-                            )
+                            put(jointId, clamped)
                         }
                         it.copy(jointRotations = updated)
                     } else it
@@ -1195,6 +1310,376 @@ class PoserViewModel : ViewModel() {
                 )
             )
         }
+    }
+
+    fun applyTimeOfDayPreset(preset: TimeOfDayPreset) {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            pushHistory(cur, "Sky: ${preset.label}")
+            cur.copy(
+                light = cur.light.copy(
+                    timeOfDay = preset,
+                    azimuthDeg = preset.azimuthDeg,
+                    elevationDeg = preset.elevationDeg,
+                    brightness = preset.brightness,
+                    giStrength = preset.giStrength,
+                    colorTemperatureK = preset.colorTempK
+                ),
+                showSky = true
+            ).withHistoryMeta()
+        }
+    }
+
+    fun toggleShadows() {
+        _uiState.update { cur ->
+            cur.copy(light = cur.light.copy(showShadows = !cur.light.showShadows))
+        }
+    }
+
+    fun addExtraLight(type: SceneLightType = SceneLightType.POINT) {
+        _uiState.update { cur ->
+            if (cur.light.extraLights.size >= 4) return@update cur
+            pushHistory(cur, "Add ${type.label} Light")
+            val idx = cur.light.extraLights.size + 1
+            val defaultPos = when (idx % 4) {
+                1 -> Vec3(1.6f, 2.0f, 1.5f)
+                2 -> Vec3(-1.8f, 1.8f, 1.2f)
+                3 -> Vec3(0.0f, 2.4f, -1.8f)
+                else -> Vec3(1.4f, 1.4f, -1.5f)
+            }
+            val defaultCol = when (type) {
+                SceneLightType.DIRECTIONAL -> RgbColor(1.0f, 0.94f, 0.84f)
+                SceneLightType.POINT -> RgbColor(0.55f, 0.80f, 1.0f)
+                SceneLightType.SPOT -> RgbColor(1.0f, 0.82f, 0.56f)
+            }
+            val newLight = ExtraLightEntity(
+                id = "light_${UUID.randomUUID().toString().take(6)}",
+                name = "${type.label} $idx",
+                type = type,
+                position = defaultPos,
+                color = defaultCol,
+                intensity = if (type == SceneLightType.SPOT) 1.2f else 0.85f,
+                radius = 5.5f,
+                enabled = true
+            )
+            cur.copy(light = cur.light.copy(extraLights = cur.light.extraLights + newLight)).withHistoryMeta()
+        }
+    }
+
+    fun toggleExtraLight(id: String) {
+        _uiState.update { cur ->
+            cur.copy(
+                light = cur.light.copy(
+                    extraLights = cur.light.extraLights.map {
+                        if (it.id == id) it.copy(enabled = !it.enabled) else it
+                    }
+                )
+            )
+        }
+    }
+
+    fun updateExtraLightIntensity(id: String, intensity: Float) {
+        _uiState.update { cur ->
+            cur.copy(
+                light = cur.light.copy(
+                    extraLights = cur.light.extraLights.map {
+                        if (it.id == id) it.copy(intensity = intensity.coerceIn(0f, 2.5f)) else it
+                    }
+                )
+            )
+        }
+    }
+
+    fun removeExtraLight(id: String) {
+        _uiState.update { cur ->
+            pushHistory(cur, "Remove Light")
+            cur.copy(
+                light = cur.light.copy(extraLights = cur.light.extraLights.filterNot { it.id == id })
+            ).withHistoryMeta()
+        }
+    }
+
+    fun mirrorPose() {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
+            if (ch.locked) return@update cur
+            pushHistory(cur, "Mirror Pose")
+            val pairs = listOf(
+                JointId.L_SHOULDER to JointId.R_SHOULDER,
+                JointId.L_UPPER_ARM to JointId.R_UPPER_ARM,
+                JointId.L_FOREARM to JointId.R_FOREARM,
+                JointId.L_HAND to JointId.R_HAND,
+                JointId.L_THIGH to JointId.R_THIGH,
+                JointId.L_SHIN to JointId.R_SHIN,
+                JointId.L_FOOT to JointId.R_FOOT
+            )
+            val src = ch.jointRotations
+            val dst = HashMap<JointId, Vec3>()
+            fun flip(v: Vec3) = Vec3(v.x, -v.y, -v.z)
+            listOf(JointId.PELVIS, JointId.SPINE, JointId.CHEST, JointId.NECK, JointId.HEAD).forEach { id ->
+                src[id]?.let { dst[id] = flip(it) }
+            }
+            pairs.forEach { (l, r) ->
+                src[l]?.let { dst[r] = flip(it) }
+                src[r]?.let { dst[l] = flip(it) }
+            }
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == ch.id) it.copy(
+                        jointRotations = dst,
+                        leftHand = ch.rightHand,
+                        rightHand = ch.leftHand
+                    ) else it
+                },
+                activePoseId = null,
+                statusMessage = "Pose mirrored"
+            ).withHistoryMeta()
+        }
+    }
+
+    fun snapSelectedToFloor() {
+        endHistoryBatch()
+        _uiState.update { cur ->
+            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
+            if (ch.locked) return@update cur
+            pushHistory(cur, "Ground Character")
+            val customAsset = ch.customMeshId?.let { cur.importedMeshes[it] }
+            val built = if (customAsset != null) {
+                SkeletonBuilder.buildRiggedAssetScene(ch, customAsset, ch.id, null, SelectedPart.SKEL_MODEL)
+            } else {
+                SkeletonBuilder.buildCharacter(ch, cur.showSportswear, ch.id, null, SelectedPart.SKEL_MODEL)
+            }
+            val footOffset = 0.068f * ch.scale
+            val lFootY = built.jointTransforms[JointId.L_FOOT]?.let { Math3D.transformPoint(it, Vec3()).y } ?: 0.08f
+            val rFootY = built.jointTransforms[JointId.R_FOOT]?.let { Math3D.transformPoint(it, Vec3()).y } ?: 0.08f
+            val minY = minOf(lFootY, rFootY) - footOffset
+            val deltaY = -minY / ch.scale.coerceAtLeast(0.1f)
+            cur.copy(
+                characters = cur.characters.map {
+                    if (it.id == ch.id) it.copy(pelvisOffsetY = (it.pelvisOffsetY + deltaY).coerceIn(-0.9f, 1.2f)) else it
+                },
+                statusMessage = "Grounded to floor"
+            ).withHistoryMeta()
+        }
+    }
+
+    fun saveCameraView() {
+        _uiState.update { cur ->
+            val idx = cur.savedCameraViews.size + 1
+            val view = SavedCameraView(
+                id = "view_${UUID.randomUUID().toString().take(6)}",
+                name = "View $idx",
+                camera = cur.camera
+            )
+            cur.copy(
+                savedCameraViews = cur.savedCameraViews + view,
+                statusMessage = "Saved camera ${view.name}"
+            )
+        }
+        persistStudioLibrary()
+    }
+
+    fun applyCameraView(id: String) {
+        _uiState.update { cur ->
+            val view = cur.savedCameraViews.firstOrNull { it.id == id } ?: return@update cur
+            cur.copy(camera = view.camera)
+        }
+    }
+
+    fun deleteCameraView(id: String) {
+        _uiState.update { cur ->
+            cur.copy(savedCameraViews = cur.savedCameraViews.filterNot { it.id == id })
+        }
+        persistStudioLibrary()
+    }
+
+    fun saveScene(context: Context) {
+        val cur = _uiState.value
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        viewModelScope.launch {
+            val ok = SceneRepository.saveScene(
+                appContext,
+                PersistedSceneData(
+                    characters = cur.characters,
+                    props = cur.props,
+                    light = cur.light,
+                    camera = cur.camera,
+                    savedViews = cur.savedCameraViews,
+                    savedStances = cur.savedStances
+                )
+            )
+            _uiState.update {
+                it.copy(statusMessage = if (ok) "Scene saved" else "Save failed")
+            }
+        }
+    }
+
+    fun loadScene(context: Context) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        viewModelScope.launch {
+            val data = SceneRepository.loadScene(appContext)
+            if (data == null || data.characters.isEmpty()) {
+                _uiState.update { it.copy(statusMessage = "No saved scene yet") }
+                return@launch
+            }
+            applyLoadedSceneData(data, slotId = null, statusText = "Scene loaded")
+        }
+    }
+
+    fun saveNewSceneSlot(context: Context, name: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        val cur = _uiState.value
+        viewModelScope.launch {
+            val meta = SceneRepository.saveSceneSlot(
+                appContext,
+                name = name,
+                data = PersistedSceneData(
+                    characters = cur.characters,
+                    props = cur.props,
+                    light = cur.light,
+                    camera = cur.camera,
+                    savedViews = cur.savedCameraViews,
+                    savedStances = cur.savedStances
+                )
+            )
+            val slots = SceneRepository.listSceneSlots(appContext)
+            _uiState.update { state ->
+                state.copy(
+                    sceneSlots = slots,
+                    activeSceneSlotId = meta?.id ?: state.activeSceneSlotId,
+                    statusMessage = if (meta != null) "Saved \"${meta.name}\"" else "Save failed"
+                )
+            }
+        }
+    }
+
+    fun overwriteSceneSlot(context: Context, slotId: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        val cur = _uiState.value
+        val existingName = cur.sceneSlots.firstOrNull { it.id == slotId }?.name ?: "Scene"
+        viewModelScope.launch {
+            val meta = SceneRepository.saveSceneSlot(
+                appContext,
+                name = existingName,
+                data = PersistedSceneData(
+                    characters = cur.characters,
+                    props = cur.props,
+                    light = cur.light,
+                    camera = cur.camera,
+                    savedViews = cur.savedCameraViews,
+                    savedStances = cur.savedStances
+                ),
+                existingId = slotId
+            )
+            val slots = SceneRepository.listSceneSlots(appContext)
+            _uiState.update { state ->
+                state.copy(
+                    sceneSlots = slots,
+                    activeSceneSlotId = meta?.id ?: state.activeSceneSlotId,
+                    statusMessage = if (meta != null) "Updated \"${meta.name}\"" else "Save failed"
+                )
+            }
+        }
+    }
+
+    fun loadSceneSlot(context: Context, slotId: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        viewModelScope.launch {
+            val data = SceneRepository.loadSceneSlot(appContext, slotId)
+            if (data == null) {
+                _uiState.update { it.copy(statusMessage = "Scene slot missing") }
+                return@launch
+            }
+            val label = data.slotName ?: "Scene"
+            applyLoadedSceneData(data, slotId = slotId, statusText = "Loaded \"$label\"")
+        }
+    }
+
+    fun renameSceneSlot(context: Context, slotId: String, newName: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        viewModelScope.launch {
+            val ok = SceneRepository.renameSceneSlot(appContext, slotId, newName)
+            val slots = SceneRepository.listSceneSlots(appContext)
+            _uiState.update {
+                it.copy(
+                    sceneSlots = slots,
+                    statusMessage = if (ok) "Renamed \"$newName\"" else "Rename failed"
+                )
+            }
+        }
+    }
+
+    fun deleteSceneSlot(context: Context, slotId: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        viewModelScope.launch {
+            val ok = SceneRepository.deleteSceneSlot(appContext, slotId)
+            val slots = SceneRepository.listSceneSlots(appContext)
+            _uiState.update { state ->
+                state.copy(
+                    sceneSlots = slots,
+                    activeSceneSlotId = if (state.activeSceneSlotId == slotId) null else state.activeSceneSlotId,
+                    statusMessage = if (ok) "Scene deleted" else "Delete failed"
+                )
+            }
+        }
+    }
+
+    private fun applyLoadedSceneData(
+        data: PersistedSceneData,
+        slotId: String?,
+        statusText: String
+    ) {
+        _uiState.update { cur ->
+            pushHistory(cur, "Load Scene")
+            val resolvedViews = if (data.savedViews.isNotEmpty()) data.savedViews else cur.savedCameraViews
+            val resolvedStances = if (data.savedStances.isNotEmpty()) data.savedStances else cur.savedStances
+            val firstChar = data.characters.firstOrNull()
+            val firstProp = data.props.firstOrNull()
+            cur.copy(
+                characters = data.characters,
+                props = data.props,
+                light = data.light,
+                camera = data.camera,
+                savedCameraViews = resolvedViews,
+                savedStances = resolvedStances,
+                selectedEntityId = firstChar?.id ?: firstProp?.id,
+                selectedPart = when {
+                    firstChar != null -> SelectedPart.SKEL_MODEL
+                    firstProp != null -> SelectedPart.MODEL
+                    else -> SelectedPart.NOTHING
+                },
+                selectedJoint = if (firstChar != null) JointId.PELVIS else null,
+                activeSceneSlotId = slotId ?: cur.activeSceneSlotId,
+                activePoseId = null,
+                statusMessage = statusText
+            ).withHistoryMeta()
+        }
+    }
+
+    fun handleCapturedPng(context: Context, bitmap: Bitmap?) {
+        if (bitmap == null) {
+            _uiState.update { it.copy(statusMessage = "Capture failed") }
+            return
+        }
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val savedName = SceneRepository.exportPngToGallery(appContext, bitmap)
+            _uiState.update {
+                it.copy(statusMessage = if (savedName != null) "Exported $savedName" else "Export failed")
+            }
+        }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
     }
 
     fun setPerspectiveFov(fov: Float) {
@@ -1423,8 +1908,9 @@ class PoserViewModel : ViewModel() {
                             characters = s.characters.map { ch ->
                                 if (ch.id == selId) {
                                     val prev = ch.jointRotations[jId] ?: Vec3()
+                                    val clamped = JointConstraints.clamp(jId, prev + rotDelta, s.enforceJointConstraints)
                                     val updated = ch.jointRotations.toMutableMap().apply {
-                                        put(jId, prev + rotDelta)
+                                        put(jId, clamped)
                                     }
                                     ch.copy(jointRotations = updated)
                                 } else ch
@@ -1500,7 +1986,8 @@ class PoserViewModel : ViewModel() {
             built = built,
             draggedJoint = jointId,
             targetWorldPos = targetWorldPos,
-            prevWorldPos = prevPos
+            prevWorldPos = prevPos,
+            enforceConstraints = cur.enforceJointConstraints
         )
         prevSkeletonTargetWorld = targetWorldPos
 

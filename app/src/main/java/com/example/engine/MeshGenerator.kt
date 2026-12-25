@@ -97,8 +97,8 @@ object MeshGenerator {
                 for (j in 0 until lon) {
                     val first = (base + i * (lon + 1) + j).toShort()
                     val second = (first + lon + 1).toShort()
-                    addTri(first, second, (first + 1).toShort())
-                    addTri(second, (second + 1).toShort(), (first + 1).toShort())
+                    addTri(first, (first + 1).toShort(), second)
+                    addTri(second, (first + 1).toShort(), (second + 1).toShort())
                 }
             }
         }
@@ -156,8 +156,8 @@ object MeshGenerator {
                 val i1 = (base + i + 1).toShort()
                 val i2 = (base + segments + 1 + i).toShort()
                 val i3 = (base + segments + 2 + i).toShort()
-                addTri(i0, i2, i1)
-                addTri(i1, i2, i3)
+                addTri(i0, i1, i2)
+                addTri(i1, i3, i2)
             }
             // Caps
             val botCenter = addVertex(x0, y0, z0, -ux, -uy, -uz)
@@ -177,7 +177,7 @@ object MeshGenerator {
                     z0 + (tz * cos(aNext).toFloat() + bz * sin(aNext).toFloat()) * r0,
                     -ux, -uy, -uz
                 )
-                addTri(botCenter, v0, v1)
+                addTri(botCenter, v1, v0)
 
                 val t0 = addVertex(
                     x1 + (tx * cos(a).toFloat() + bx * sin(a).toFloat()) * r1,
@@ -191,7 +191,7 @@ object MeshGenerator {
                     z1 + (tz * cos(aNext).toFloat() + bz * sin(aNext).toFloat()) * r1,
                     ux, uy, uz
                 )
-                addTri(topCenter, t1, t0)
+                addTri(topCenter, t0, t1)
             }
         }
 
@@ -228,8 +228,8 @@ object MeshGenerator {
                 for (j in 0 until minorSegs) {
                     val a = (base + i * (minorSegs + 1) + j).toShort()
                     val b = (a + minorSegs + 1).toShort()
-                    addTri(a, b, (a + 1).toShort())
-                    addTri(b, (b + 1).toShort(), (a + 1).toShort())
+                    addTri(a, (a + 1).toShort(), b)
+                    addTri(b, (a + 1).toShort(), (b + 1).toShort())
                 }
             }
         }
@@ -350,12 +350,27 @@ object MeshGenerator {
     }.build()
 
     fun headSculpt(): MeshData = Builder().apply {
-        // Cranium
-        addEllipsoid(0f, 0.11f, -0.01f, 0.088f, 0.105f, 0.095f, 16, 22)
-        // Jaw/chin taper
-        addEllipsoid(0f, 0.045f, 0.022f, 0.062f, 0.055f, 0.068f, 12, 18)
-        // Subtle nose ridge so facing direction is unmistakable
-        addTaperedLimb(0f, 0.105f, 0.082f, 0f, 0.068f, 0.098f, 0.010f, 0.014f, 8)
+        // Anatomically lofted head from chin (y=0.005) to crown (y=0.225)
+        val rings = listOf(
+            // y, rx, rz, offsetZ, frontFlatness
+            LoftRing(0.004f, 0.026f, 0.026f, 0.068f),   // Chin tip
+            LoftRing(0.025f, 0.048f, 0.056f, 0.044f),   // Jawline front
+            LoftRing(0.055f, 0.068f, 0.074f, 0.022f),   // Lower cheeks / jaw angle
+            LoftRing(0.090f, 0.078f, 0.088f, 0.010f),   // Zygomatic / cheekbones
+            LoftRing(0.125f, 0.082f, 0.094f, 0.002f),   // Brow & temples
+            LoftRing(0.162f, 0.084f, 0.096f, -0.008f),  // Forehead / parietal
+            LoftRing(0.196f, 0.070f, 0.082f, -0.012f),  // Upper cranium
+            LoftRing(0.218f, 0.042f, 0.050f, -0.012f),  // Crown taper
+            LoftRing(0.226f, 0.008f, 0.008f, -0.012f)   // Crown apex
+        )
+        addLoftedRings(rings, segs = 24)
+        // Subtle brow ridge & sculpted nose bridge for unmistakable silhouette & facing
+        addEllipsoid(0f, 0.126f, 0.078f, 0.052f, 0.013f, 0.018f, 8, 12)
+        addTaperedLimb(0f, 0.118f, 0.084f, 0f, 0.072f, 0.104f, 0.009f, 0.014f, 8)
+        addEllipsoid(0f, 0.070f, 0.100f, 0.015f, 0.010f, 0.012f, 8, 10)
+        // Ears
+        addEllipsoid(-0.084f, 0.098f, -0.008f, 0.012f, 0.028f, 0.018f, 8, 10)
+        addEllipsoid(0.084f, 0.098f, -0.008f, 0.012f, 0.028f, 0.018f, 8, 10)
     }.build()
 
     fun hairMesh(style: HairStyle): MeshData = Builder().apply {
@@ -452,8 +467,235 @@ object MeshGenerator {
         return MeshData(verts.toFloatArray(), idx.toShortArray(), isLines = true)
     }
 
+    fun shadowDisc(segs: Int = 28): MeshData = Builder().apply {
+        val center = addVertex(0f, 0f, 0f, 0f, 1f, 0f)
+        val ringStart = (0 until segs).map { i ->
+            val a = i * 2.0 * PI / segs
+            addVertex(cos(a).toFloat() * 0.5f, 0f, sin(a).toFloat() * 0.5f, 0f, 1f, 0f)
+        }
+        for (i in 0 until segs) {
+            addTri(center, ringStart[(i + 1) % segs], ringStart[i])
+        }
+    }.build()
+
+    fun floorPlane(halfSize: Float = 8f): MeshData = Builder().apply {
+        val i0 = addVertex(-halfSize, 0f, -halfSize, 0f, 1f, 0f)
+        val i1 = addVertex(halfSize, 0f, -halfSize, 0f, 1f, 0f)
+        val i2 = addVertex(halfSize, 0f, halfSize, 0f, 1f, 0f)
+        val i3 = addVertex(-halfSize, 0f, halfSize, 0f, 1f, 0f)
+        // CCW viewed from +Y
+        addTri(i0, i3, i2)
+        addTri(i0, i2, i1)
+    }.build()
+
     fun taperedSegment(r0: Float, r1: Float, length: Float): MeshData = Builder().apply {
         addTaperedLimb(0f, 0f, 0f, 0f, length, 0f, r0, r1, 14)
+    }.build()
+
+    private data class LoftRing(
+        val y: Float,
+        val rx: Float,
+        val rz: Float,
+        val offsetZ: Float = 0f,
+        val frontPinch: Float = 0f,
+        val backPush: Float = 0f
+    )
+
+    private fun Builder.addLoftedRings(rings: List<LoftRing>, segs: Int = 20) {
+        if (rings.size < 2) return
+        val nRings = rings.size
+        val cols = segs + 1
+        val px = Array(nRings) { FloatArray(cols) }
+        val py = Array(nRings) { FloatArray(cols) }
+        val pz = Array(nRings) { FloatArray(cols) }
+
+        for (i in 0 until nRings) {
+            val r = rings[i]
+            for (j in 0..segs) {
+                val theta = (j % segs) * 2.0 * PI / segs
+                val ct = cos(theta).toFloat()
+                val st = sin(theta).toFloat()
+                var zLocal = st * r.rz
+                if (st > 0f && r.frontPinch != 0f) {
+                    zLocal += st * st * r.frontPinch
+                }
+                if (st < 0f && r.backPush != 0f) {
+                    zLocal += st * st * r.backPush
+                }
+                px[i][j] = ct * r.rx
+                py[i][j] = r.y
+                pz[i][j] = zLocal + r.offsetZ
+            }
+        }
+
+        // Compute smooth vertex normals via central differences along ring and theta
+        val base = ArrayList<Short>(nRings * cols)
+        for (i in 0 until nRings) {
+            val iPrev = (i - 1).coerceAtLeast(0)
+            val iNext = (i + 1).coerceAtMost(nRings - 1)
+            for (j in 0..segs) {
+                val jPrev = (j - 1 + segs) % segs
+                val jNext = (j + 1) % segs
+                // tangent along ring (theta)
+                val tx = px[i][jNext] - px[i][jPrev]
+                val ty = py[i][jNext] - py[i][jPrev]
+                val tz = pz[i][jNext] - pz[i][jPrev]
+                // tangent upward (y)
+                val bx = px[iNext][j] - px[iPrev][j]
+                val by = py[iNext][j] - py[iPrev][j]
+                val bz = pz[iNext][j] - pz[iPrev][j]
+                // Outward normal: b x t (with theta=0 at +X, pi/2 at +Z, y increasing)
+                var nx = by * tz - bz * ty
+                var ny = bz * tx - bx * tz
+                var nz = bx * ty - by * tx
+                // Ensure pole caps point outward along Y
+                if (i == 0 && rings[0].rx < 0.015f) {
+                    nx = 0f; ny = -1f; nz = 0f
+                } else if (i == nRings - 1 && rings[nRings - 1].rx < 0.015f) {
+                    nx = 0f; ny = 1f; nz = 0f
+                }
+                base.add(addVertex(px[i][j], py[i][j], pz[i][j], nx, ny, nz))
+            }
+        }
+
+        for (i in 0 until nRings - 1) {
+            for (j in 0 until segs) {
+                val a = base[i * cols + j]
+                val b = base[i * cols + j + 1]
+                val c = base[(i + 1) * cols + j]
+                val d = base[(i + 1) * cols + j + 1]
+                addTri(a, c, b)
+                addTri(b, c, d)
+            }
+        }
+    }
+
+    fun sculptedTorso(): MeshData = Builder().apply {
+        // Normalized inside -0.5..+0.5 height, width ~1.0, depth ~1.0; sculpted ribcage, pectorals, scapulae
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.08f, 0.08f, 0.0f),
+                LoftRing(-0.46f, 0.34f, 0.36f, -0.02f),
+                LoftRing(-0.24f, 0.40f, 0.42f, -0.01f, frontPinch = 0.03f),
+                LoftRing(0.04f,  0.48f, 0.49f, 0.02f,  frontPinch = 0.07f, backPush = -0.05f), // Pectoral / lower chest
+                LoftRing(0.24f,  0.54f, 0.48f, 0.01f,  frontPinch = 0.05f, backPush = -0.06f), // Upper chest / lats
+                LoftRing(0.42f,  0.50f, 0.40f, -0.01f),                                        // Clavicle line
+                LoftRing(0.49f,  0.24f, 0.24f, -0.01f),                                        // Trapezius base
+                LoftRing(0.50f,  0.06f, 0.06f, -0.01f)
+            ),
+            segs = 22
+        )
+    }.build()
+
+    fun sculptedPelvis(): MeshData = Builder().apply {
+        // Normalized hips/iliac crest with subtle glute contour on -Z
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.08f, 0.08f, 0.0f),
+                LoftRing(-0.40f, 0.38f, 0.38f, -0.04f, backPush = -0.08f),
+                LoftRing(-0.14f, 0.50f, 0.48f, -0.05f, backPush = -0.10f), // Glute fullness
+                LoftRing(0.16f,  0.49f, 0.46f, -0.02f, frontPinch = 0.03f), // Iliac crest
+                LoftRing(0.42f,  0.42f, 0.40f, 0.00f),
+                LoftRing(0.50f,  0.08f, 0.08f, 0.00f)
+            ),
+            segs = 20
+        )
+    }.build()
+
+    fun sculptedAbdomen(): MeshData = Builder().apply {
+        // Tapered waist / lumbar curve bridging pelvis to ribcage
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.08f, 0.08f, 0.0f),
+                LoftRing(-0.42f, 0.46f, 0.44f, 0.00f),
+                LoftRing(-0.08f, 0.41f, 0.41f, 0.02f, frontPinch = 0.04f), // Natural waist pinch
+                LoftRing(0.28f,  0.45f, 0.44f, 0.01f, frontPinch = 0.04f),
+                LoftRing(0.46f,  0.44f, 0.42f, 0.00f),
+                LoftRing(0.50f,  0.08f, 0.08f, 0.00f)
+            ),
+            segs = 20
+        )
+    }.build()
+
+    fun sculptedUpperArm(): MeshData = Builder().apply {
+        // +Y is shoulder (deltoid cap), -Y is elbow
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.06f, 0.06f, 0.0f),
+                LoftRing(-0.44f, 0.34f, 0.36f, 0.0f),                      // Elbow taper
+                LoftRing(-0.12f, 0.44f, 0.46f, 0.01f, frontPinch = 0.05f), // Bicep / tricep belly
+                LoftRing(0.22f,  0.50f, 0.50f, 0.0f),                      // Upper bicep
+                LoftRing(0.40f,  0.52f, 0.50f, 0.0f),                      // Deltoid swell
+                LoftRing(0.50f,  0.08f, 0.08f, 0.0f)
+            ),
+            segs = 18
+        )
+    }.build()
+
+    fun sculptedForearm(): MeshData = Builder().apply {
+        // +Y is elbow (brachioradialis swell), -Y is narrow oval wrist
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.05f, 0.05f, 0.0f),
+                LoftRing(-0.45f, 0.28f, 0.22f, 0.0f), // Slim flat wrist
+                LoftRing(-0.18f, 0.33f, 0.29f, 0.0f),
+                LoftRing(0.16f,  0.48f, 0.45f, 0.02f), // Forearm muscle belly
+                LoftRing(0.38f,  0.44f, 0.42f, 0.0f),  // Elbow joint
+                LoftRing(0.50f,  0.07f, 0.07f, 0.0f)
+            ),
+            segs = 18
+        )
+    }.build()
+
+    fun sculptedThigh(): MeshData = Builder().apply {
+        // +Y is hip/glute tie-in, -Y is knee taper with forward quadriceps bow
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.06f, 0.06f, 0.0f),
+                LoftRing(-0.44f, 0.34f, 0.35f, 0.01f),                     // Above knee
+                LoftRing(-0.12f, 0.45f, 0.48f, 0.04f, frontPinch = 0.05f), // Quadriceps sweep
+                LoftRing(0.20f,  0.52f, 0.54f, 0.02f, backPush = -0.04f),  // Full upper thigh
+                LoftRing(0.42f,  0.50f, 0.52f, -0.02f),                    // Hip socket
+                LoftRing(0.50f,  0.08f, 0.08f, 0.0f)
+            ),
+            segs = 20
+        )
+    }.build()
+
+    fun sculptedShin(): MeshData = Builder().apply {
+        // +Y is knee, upper-back calf gastrocnemius swell tapering to slim ankle
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.05f, 0.05f, 0.0f),
+                LoftRing(-0.44f, 0.27f, 0.29f, 0.0f),                      // Ankle
+                LoftRing(-0.18f, 0.32f, 0.36f, -0.02f),                    // Achilles taper
+                LoftRing(0.14f,  0.46f, 0.52f, -0.07f, backPush = -0.08f), // Gastrocnemius calf peak
+                LoftRing(0.38f,  0.42f, 0.42f, 0.01f),                     // Knee
+                LoftRing(0.50f,  0.07f, 0.07f, 0.0f)
+            ),
+            segs = 18
+        )
+    }.build()
+
+    fun sculptedHand(): MeshData = Builder().apply {
+        // Smooth rounded anatomical palm normalized inside -0.5..+0.5
+        addLoftedRings(
+            listOf(
+                LoftRing(-0.50f, 0.06f, 0.04f, 0.0f),
+                LoftRing(-0.40f, 0.46f, 0.32f, 0.01f), // Knuckle ridge
+                LoftRing(-0.05f, 0.48f, 0.44f, 0.00f), // Palm center
+                LoftRing(0.32f,  0.40f, 0.46f, 0.02f), // Thenar heel
+                LoftRing(0.50f,  0.08f, 0.08f, 0.00f)
+            ),
+            segs = 16
+        )
+    }.build()
+
+    fun sculptedFoot(): MeshData = Builder().apply {
+        // Sculpted foot extending along +Z with heel at -Z and rounded toe at +Z
+        addEllipsoid(0f, -0.04f, -0.22f, 0.36f, 0.42f, 0.26f, 10, 14) // Heel
+        addEllipsoid(0f, 0.04f, 0.04f, 0.38f, 0.44f, 0.34f, 10, 14)   // Instep / arch
+        addEllipsoid(0f, -0.10f, 0.30f, 0.44f, 0.28f, 0.22f, 10, 14)  // Ball & rounded toe
     }.build()
 
     fun limbCapsule(): MeshData = Builder().apply {
@@ -469,7 +711,6 @@ object MeshGenerator {
         val segs = 4
         val yBot = -0.5f
         val yTop = 0.5f
-        // Custom 8-corner flat-shaded tapered prism (rotated 45 deg or axis-aligned)
         val bx = 0.38f; val bz = 0.40f
         val tx = 0.56f; val tz = 0.52f
         val p = arrayOf(
@@ -488,7 +729,6 @@ object MeshGenerator {
             val i3 = addVertex(d.first, d.second, d.third, nx, ny, nz)
             addQuad(i0, i1, i2, i3)
         }
-        // Front (+Z), Back (-Z), Right (+X), Left (-X), Top (+Y), Bottom (-Y)
         quad(p[0], p[1], p[2], p[3])
         quad(p[4], p[5], p[6], p[7])
         quad(p[1], p[4], p[7], p[2])

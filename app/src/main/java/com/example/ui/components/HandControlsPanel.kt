@@ -354,7 +354,8 @@ fun HandControlsPanel(
                         label = pose.name,
                         selected = isSelected,
                         testTag = "hand_pose_${pose.index}",
-                        onClick = { onApplyHandPose(pose.index, leftSelected) }
+                        onClick = { onApplyHandPose(pose.index, leftSelected) },
+                        thumbnailContent = { HandPoseThumbnailCanvas(pose.fingerState, selected = isSelected) }
                     )
                 }
             }
