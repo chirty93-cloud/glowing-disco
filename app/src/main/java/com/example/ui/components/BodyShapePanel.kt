@@ -41,7 +41,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.example.i18n.StudioStrings
 import com.example.model.BodyMeshStyle
 import com.example.model.BodyMorphs
+import com.example.model.BodyPart
 import com.example.model.BodyProportions
 import com.example.model.BodyShapePreset
 import com.example.model.PosePresets
@@ -81,60 +82,46 @@ fun BodyShapePanel(
     onSelectMeshStyle: (BodyMeshStyle) -> Unit,
     onProportionsChange: (BodyProportions) -> Unit,
     onBodyMorphsChange: (BodyMorphs) -> Unit = {},
+    onEditBodyPart: (String, BodyPart?, Int, String) -> Unit,
     onResetBodyShape: () -> Unit,
     onBeginHistory: (String) -> Unit,
     onEndHistory: () -> Unit
 ) {
     val ch = uiState.selectedCharacter ?: uiState.characters.firstOrNull() ?: return
     val effectiveStyle = ch.effectiveMeshStyle
-    val effectiveProps = ch.effectiveProportions
+    val effectiveProps = ch.baseProportions
     val morphs = ch.bodyMorphs
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Presets, 1 = Sculpt sliders
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf(strings.presetsTab, strings.customizeTab, strings.morph.tab)
+    val tags = listOf("presets", "sculpt", "morphs")
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SideMenuHeader(title = "${strings.bodyShape} • ${strings.meshGeometry}")
+        SideMenuHeader(title = if (activeTab == 2) strings.morph.title else strings.bodyShape)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            tabs.forEachIndexed { index, label ->
+                val selected = activeTab == index
+                OutlinedButton(
+                    onClick = {
+                        onEndHistory()
+                        activeTab = index
+                    },
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (selected) StudioCyan else StudioBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) StudioCyanContainer else StudioSurfaceSolid,
+                        contentColor = if (selected) StudioCyan else TextPrimary
+                    ),
+                    modifier = Modifier.weight(1f).testTag("body_shape_tab_${tags[index]}")
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
 
-        // Presets | Sculpt Mode Tabs
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            OutlinedButton(
-                onClick = {
-                    onEndHistory()
-                    activeTab = 0
-                },
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, if (activeTab == 0) StudioCyan else StudioBorder),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (activeTab == 0) StudioCyanContainer else StudioSurfaceSolid,
-                    contentColor = if (activeTab == 0) StudioCyan else TextPrimary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .testTag("body_shape_tab_presets")
-            ) {
-                Text(strings.presetsTab, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
-            OutlinedButton(
-                onClick = {
-                    onEndHistory()
-                    activeTab = 1
-                },
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, if (activeTab == 1) StudioCyan else StudioBorder),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (activeTab == 1) StudioCyanContainer else StudioSurfaceSolid,
-                    contentColor = if (activeTab == 1) StudioCyan else TextPrimary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .testTag("body_shape_tab_sculpt")
-            ) {
-                Text(strings.customizeTab, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
+        if (activeTab == 2) {
+            BodyMorphEditor(uiState, strings, onEditBodyPart, onEndHistory)
+            return@Column
         }
 
         // Quick 3D Mesh Geometry Selector Strip

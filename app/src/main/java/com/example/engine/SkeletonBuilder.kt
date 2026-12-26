@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.model.BodyMeshStyle
+import com.example.model.BodyPart
 import com.example.model.CharacterEntity
 import com.example.model.HairStyle
 import com.example.model.HandFingerState
@@ -50,7 +51,8 @@ data class RenderItem(
     val color: RgbColor,
     val isHighlighted: Boolean = false,
     val roughness: Float = 0.62f,
-    val metallic: Float = 0.0f
+    val metallic: Float = 0.0f,
+    val morph: SegmentMorph? = null
 )
 
 data class PickBoneVolume(
@@ -196,6 +198,9 @@ object SkeletonBuilder {
             return rotated
         }
 
+        val sculpted = meshStyle == BodyMeshStyle.SCULPTED || meshStyle == BodyMeshStyle.ORGANIC
+        val obstacles = if (sculpted && ch.bodyMorphs.parts.isNotEmpty()) mutableMapOf<Int, MorphObstacle>() else null
+
         fun addSegment(
             jointMat: FloatArray,
             lenY: Float,
@@ -205,11 +210,15 @@ object SkeletonBuilder {
             highlighted: Boolean,
             meshKey: RenderMeshKey,
             roughness: Float = mat.roughness,
-            metallic: Float = mat.metallic
+            metallic: Float = mat.metallic,
+            morph: SegmentMorph? = null
         ) {
             val m = Math3D.translate(jointMat, 0f, lenY * 0.5f, 0f)
             val scaled = Math3D.scale(m, rx * 2f, kotlin.math.abs(lenY), rz * 2f)
-            items.add(RenderItem(meshKey, null, scaled, color, highlighted, roughness, metallic))
+            val model = if (morph != null && !sculpted) morph.primitiveMatrix(scaled) else scaled
+            items.add(RenderItem(meshKey, null, model, color, highlighted, roughness, metallic,
+                morph = if (sculpted) morph else null))
+            obstacles?.put(items.lastIndex, MorphObstacle(items.last()))
         }
 
         fun addJointBall(jointMat: FloatArray, radius: Float, highlighted: Boolean) {
@@ -239,34 +248,40 @@ object SkeletonBuilder {
         val pelvisMat = applyJoint(rootMat, Vec3(0f, hipHeight, 0f), JointId.PELVIS)
         val pelvisHighlight = isJointHighlighted(JointId.PELVIS)
         val wearRough = if (showSportswear) 0.78f else mat.roughness
-        addSegment(pelvisMat, 0.15f, 0.132f * p.hipWidth, 0.095f * p.chestDepth, wearColor, pelvisHighlight, pelvisMeshKey, wearRough, if (showSportswear) 0.04f else mat.metallic)
+        val pelvisMorph = SegmentMorph.from(ch.bodyMorphs, BodyPart.HIPS)
+        addSegment(pelvisMat, 0.15f, 0.132f * p.hipWidth, 0.095f * p.chestDepth, wearColor, pelvisHighlight, pelvisMeshKey, wearRough, if (showSportswear) 0.04f else mat.metallic,
+            morph = pelvisMorph)
         picks.add(
             PickBoneVolume(
                 ch.id, SelectedPart.SKEL_MODEL, JointId.PELVIS,
                 Math3D.transformPoint(pelvisMat, Vec3(0f, 0.07f, 0f)),
-                0.15f * p.hipWidth.coerceAtLeast(0.85f) * ch.scale, pelvisMat
+                (pelvisMorph?.pickScale ?: 1f) * 0.15f * p.hipWidth.coerceAtLeast(0.85f) * ch.scale, pelvisMat
             )
         )
 
         // Spine / Abdomen
         val spineMat = applyJoint(pelvisMat, Vec3(0f, 0.14f, 0f), JointId.SPINE)
-        addSegment(spineMat, 0.17f * legLenScale, 0.106f * p.shoulderWidth, 0.082f * p.chestDepth, baseColor, isJointHighlighted(JointId.SPINE), abdomenMeshKey)
+        val spineMorph = SegmentMorph.from(ch.bodyMorphs, BodyPart.WAIST)
+        addSegment(spineMat, 0.17f * legLenScale, 0.106f * p.shoulderWidth, 0.082f * p.chestDepth, baseColor, isJointHighlighted(JointId.SPINE), abdomenMeshKey,
+            morph = spineMorph)
         picks.add(
             PickBoneVolume(
                 ch.id, SelectedPart.CONTROL, JointId.SPINE,
                 Math3D.transformPoint(spineMat, Vec3(0f, 0.08f, 0f)),
-                0.12f * pickBulk * ch.scale, spineMat
+                (spineMorph?.pickScale ?: 1f) * 0.12f * pickBulk * ch.scale, spineMat
             )
         )
 
         // Chest / Ribcage
         val chestMat = applyJoint(spineMat, Vec3(0f, 0.16f * legLenScale, 0f), JointId.CHEST)
-        addSegment(chestMat, 0.23f * legLenScale, 0.142f * p.shoulderWidth, 0.102f * p.chestDepth, wearColor, isJointHighlighted(JointId.CHEST), torsoMeshKey, wearRough, if (showSportswear) 0.04f else mat.metallic)
+        val chestMorph = SegmentMorph.from(ch.bodyMorphs, BodyPart.CHEST)
+        addSegment(chestMat, 0.23f * legLenScale, 0.142f * p.shoulderWidth, 0.102f * p.chestDepth, wearColor, isJointHighlighted(JointId.CHEST), torsoMeshKey, wearRough, if (showSportswear) 0.04f else mat.metallic,
+            morph = chestMorph)
         picks.add(
             PickBoneVolume(
                 ch.id, SelectedPart.CONTROL, JointId.CHEST,
                 Math3D.transformPoint(chestMat, Vec3(0f, 0.11f, 0f)),
-                0.14f * p.shoulderWidth.coerceAtLeast(0.85f) * ch.scale, chestMat
+                (chestMorph?.pickScale ?: 1f) * 0.14f * p.shoulderWidth.coerceAtLeast(0.85f) * ch.scale, chestMat
             )
         )
 
@@ -301,13 +316,15 @@ object SkeletonBuilder {
             val shoulderOffsetX = side * 0.155f * p.shoulderWidth
             val shoulderMat = applyJoint(chestMat, Vec3(shoulderOffsetX, 0.19f * legLenScale, 0f), shoulderId)
             val upperMat = applyJoint(shoulderMat, Vec3(0f, 0f, 0f), upperId)
-            addJointBall(upperMat, 0.046f * p.limbThickness, isJointHighlighted(upperId))
-            addSegment(upperMat, -0.25f * legLenScale, 0.046f * p.limbThickness, 0.046f * p.limbThickness, baseColor, isJointHighlighted(upperId), upperArmMeshKey)
+            addJointBall(upperMat, 0.046f * p.limbThickness * (1f + .0022f * ch.bodyMorphs[BodyPart.SHOULDERS]), isJointHighlighted(upperId))
+            val upperMorph = SegmentMorph.from(ch.bodyMorphs, BodyPart.UPPER_ARMS)
+            addSegment(upperMat, -0.25f * legLenScale, 0.046f * p.limbThickness, 0.046f * p.limbThickness, baseColor, isJointHighlighted(upperId), upperArmMeshKey,
+                morph = upperMorph)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, upperId,
                     Math3D.transformPoint(upperMat, Vec3(0f, -0.12f * legLenScale, 0f)),
-                    0.075f * pickBulk * ch.scale, upperMat
+                    (upperMorph?.pickScale ?: 1f) * 0.075f * pickBulk * ch.scale, upperMat
                 )
             )
 
@@ -329,6 +346,8 @@ object SkeletonBuilder {
             val palmM = Math3D.translate(handMat, 0f, -0.042f, 0f)
             val palmScaled = Math3D.scale(palmM, 0.046f * p.limbThickness, 0.076f, 0.026f)
             items.add(RenderItem(handMeshKey, null, palmScaled, baseColor, handHi, mat.roughness, mat.metallic))
+
+            obstacles?.put(items.lastIndex, MorphObstacle(items.last()))
 
             // 5 Articulated Fingers
             addFingers(items, handMat, side, fingerState, p.limbThickness, baseColor, handHi, mat.roughness, mat.metallic)
@@ -355,23 +374,27 @@ object SkeletonBuilder {
 
             val thighMat = applyJoint(pelvisMat, Vec3(side * 0.088f * p.hipWidth, 0.01f, 0f), thighId)
             addJointBall(thighMat, 0.056f * p.limbThickness, isJointHighlighted(thighId))
-            addSegment(thighMat, -0.40f * legLenScale, 0.068f * p.limbThickness, 0.070f * p.limbThickness, baseColor, isJointHighlighted(thighId), thighMeshKey)
+            val thighMorph = SegmentMorph.from(ch.bodyMorphs, BodyPart.THIGHS, side)
+            addSegment(thighMat, -0.40f * legLenScale, 0.068f * p.limbThickness, 0.070f * p.limbThickness, baseColor, isJointHighlighted(thighId), thighMeshKey,
+                morph = thighMorph)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, thighId,
                     Math3D.transformPoint(thighMat, Vec3(0f, -0.20f * legLenScale, 0f)),
-                    0.09f * pickBulk * ch.scale, thighMat
+                    (thighMorph?.pickScale ?: 1f) * 0.09f * pickBulk * ch.scale, thighMat
                 )
             )
 
             val shinMat = applyJoint(thighMat, Vec3(0f, -0.40f * legLenScale, 0f), shinId)
             addJointBall(shinMat, 0.044f * p.limbThickness, isJointHighlighted(shinId))
-            addSegment(shinMat, -0.40f * legLenScale, 0.050f * p.limbThickness, 0.054f * p.limbThickness, baseColor, isJointHighlighted(shinId), shinMeshKey)
+            val shinMorph = SegmentMorph.from(ch.bodyMorphs, BodyPart.CALVES)
+            addSegment(shinMat, -0.40f * legLenScale, 0.050f * p.limbThickness, 0.054f * p.limbThickness, baseColor, isJointHighlighted(shinId), shinMeshKey,
+                morph = shinMorph)
             picks.add(
                 PickBoneVolume(
                     ch.id, SelectedPart.CONTROL, shinId,
                     Math3D.transformPoint(shinMat, Vec3(0f, -0.20f * legLenScale, 0f)),
-                    0.085f * pickBulk * ch.scale, shinMat
+                    (shinMorph?.pickScale ?: 1f) * 0.085f * pickBulk * ch.scale, shinMat
                 )
             )
 
@@ -392,6 +415,17 @@ object SkeletonBuilder {
 
         buildLeg(true)
         buildLeg(false)
+
+        // All limbs must be posed before evaluating hand, knee and torso contacts.
+        if (obstacles != null) {
+            val posed = obstacles.values.toList()
+            for ((index, obstacle) in obstacles) {
+                val item = items[index]
+                val morph = item.morph ?: continue
+                val clearance = MorphClearance.forSegment(obstacle, posed)
+                items[index] = item.copy(morph = morph.withClearance(clearance))
+            }
+        }
 
         val handles = ArrayList<SkeletonHandleNode>(16)
         val bones = ArrayList<Pair<Vec3, Vec3>>(16)

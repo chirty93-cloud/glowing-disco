@@ -124,6 +124,11 @@ androidComponents {
 }
 
 dependencies {
+    implementation(libs.lz4)
+    testImplementation(libs.junit)
+    testImplementation(libs.json)
+    testImplementation(libs.coroutines.test)
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

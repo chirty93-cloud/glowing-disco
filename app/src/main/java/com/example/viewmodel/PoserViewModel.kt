@@ -12,6 +12,7 @@ import com.example.data.StudioLibraryData
 import com.example.engine.ImportedMeshAsset
 import com.example.engine.Math3D
 import com.example.engine.ModelLoader
+import com.example.engine.ImportBundle
 import com.example.engine.PickHit
 import com.example.engine.PoserGLRenderer
 import com.example.engine.SkeletonBuilder
@@ -20,6 +21,7 @@ import com.example.engine.StudioRenderSnapshot
 import com.example.i18n.AppLanguage
 import com.example.model.BodyMeshStyle
 import com.example.model.BodyMorphs
+import com.example.model.BodyPart
 import com.example.model.BodyProportions
 import com.example.model.CameraPreset
 import com.example.model.CameraProjection
@@ -186,7 +188,8 @@ class PoserViewModel : ViewModel() {
                 val cached = SceneRepository.loadCachedImportedModels(appContext)
                 val savedSlots = SceneRepository.listSceneSlots(appContext)
                 val lib = SceneRepository.loadStudioLibrary(appContext)
-                Quadruple(bundled, cached, savedSlots, lib)
+                Quadruple(bundled.copy(assets = bundled.assets.map { SceneRepository.restoreBoneMap(appContext, it) }),
+                    cached.map { SceneRepository.restoreBoneMap(appContext, it) }, savedSlots, lib)
             }
 
             _uiState.update { cur ->
@@ -386,7 +389,7 @@ class PoserViewModel : ViewModel() {
                 )
                 is PickHit.CharacterPart -> cur.copy(
                     previewMode = exitedPreview,
-                    sideMenu = SideMenu.NONE,
+                    sideMenu = if (cur.sideMenu == SideMenu.BODY_SHAPE_MENU) cur.sideMenu else SideMenu.NONE,
                     selectedEntityId = hit.entityId,
                     selectedJoint = hit.jointId,
                     selectedPart = hit.part,
@@ -512,54 +515,117 @@ class PoserViewModel : ViewModel() {
         _uiState.update { it.copy(importError = null) }
     }
 
-    fun importModelFromUri(context: Context, uri: Uri) {
-        if (_uiState.value.isImportingModel) return
-        val appContext = context.applicationContext
-        appContextRef = appContext
+    fun importFiles(context: Context, uris: List<Uri>, release: () -> Unit = {}) {
+        if (_uiState.value.isImportingModel || uris.isEmpty()) {
+            release()
+            return
+        }
+        val app = context.applicationContext
+        appContextRef = app
         _uiState.update { it.copy(isImportingModel = true, importError = null) }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                ModelLoader.readUriBytes(appContext, uri).mapCatching { (rawName, bytes) ->
-                    val asset = ModelLoader.parseBytes(bytes, rawName)
-                    SceneRepository.cacheImportedModel(appContext, asset, bytes, rawName)
-                    asset
+            try {
+                val files = withContext(Dispatchers.IO) {
+                    var remaining = ImportBundle.LIMIT
+                    require(uris.size <= 512) { "Too many files" }
+                    uris.map { uri ->
+                        require(uri.scheme == "content") { "Select a file from a document provider" }
+                        ModelLoader.readUriBytes(app, uri).getOrThrow().also {
+                            remaining -= it.second.size
+                            require(remaining >= 0) { "Selection exceeds 48 MB" }
+                        }
+                    }
                 }
-            }
-            result.fold(
-                onSuccess = { asset ->
+                val json = files.singleOrNull()?.takeIf { it.first.endsWith(".json", true) }
+                if (json != null) {
+                    val doc = withContext(Dispatchers.Default) {
+                        SceneRepository.readDocument(json.second.decodeToString(), json.first.substringBeforeLast('.'))
+                    }
+                    importDocument(app, doc)
+                } else {
+                    val assets = withContext(Dispatchers.IO) {
+                        val parsed = ImportBundle.selection(files).map { it to ModelLoader.parseBundle(it) }
+                        parsed.map { (bundle, asset) ->
+                            val (name, data) = bundle.cacheFile()
+                            check(SceneRepository.cacheImportedModel(app, asset, data, name)) { "Could not cache ${asset.name}" }
+                            asset
+                        }
+                    }
                     endHistoryBatch()
                     _uiState.update { cur ->
-                        pushHistory(cur, "Import ${asset.name}")
-                        val offset = (cur.props.size % 5) * 0.55f - 0.6f
-                        val newProp = PropEntity(
-                            id = "prop_${UUID.randomUUID().toString().take(8)}",
-                            type = PropType.CUSTOM_MODEL,
-                            position = Vec3(offset, asset.restingY, 0.45f),
-                            color = PropType.CUSTOM_MODEL.defaultColor,
-                            customMeshId = asset.id,
-                            customName = asset.name
-                        )
+                        pushHistory(cur, "Import ${assets.size}")
+                        val props = assets.mapIndexed { i, asset ->
+                            PropEntity(
+                                id = "prop_${UUID.randomUUID()}",
+                                type = PropType.CUSTOM_MODEL,
+                                position = Vec3((cur.props.size + i) % 5 * .55f - .6f, asset.restingY, .45f),
+                                color = if (asset.meshData.materials.isEmpty()) PropType.CUSTOM_MODEL.defaultColor
+                                    else RgbColor(1f, 1f, 1f),
+                                customMeshId = asset.id, customName = asset.name
+                            )
+                        }
                         cur.copy(
-                            importedMeshes = cur.importedMeshes + (asset.id to asset),
-                            props = cur.props + newProp,
-                            selectedEntityId = newProp.id,
-                            selectedJoint = null,
-                            selectedPart = SelectedPart.MODEL,
-                            manipulatorMode = ManipulatorMode.TRANSLATE,
-                            isImportingModel = false,
-                            importError = null
+                            importedMeshes = cur.importedMeshes + assets.associateBy { it.id },
+                            props = cur.props + props, selectedEntityId = props.last().id,
+                            selectedJoint = null, selectedPart = SelectedPart.MODEL,
+                            manipulatorMode = ManipulatorMode.TRANSLATE
                         ).withHistoryMeta()
                     }
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isImportingModel = false,
-                            importError = err.message ?: "Failed to parse 3D model file."
-                        )
-                    }
                 }
-            )
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _uiState.update { it.copy(importError = e.message ?: "Import failed",
+                    sideMenu = SideMenu.IMPORT_MODEL_MENU, previewMode = false) }
+            } finally {
+                release()
+                _uiState.update { it.copy(isImportingModel = false) }
+            }
+        }
+    }
+
+    private suspend fun importDocument(context: Context, doc: SceneRepository.Document) {
+        endHistoryBatch()
+        when (doc) {
+            is SceneRepository.Document.Scene -> {
+                val scene = doc.data
+                val refs = scene.characters.mapNotNull { it.customMeshId } + scene.props.mapNotNull { it.customMeshId }
+                require(refs.all { it in _uiState.value.importedMeshes }) { "Scene references missing model assets" }
+                val meta = SceneRepository.saveSceneSlot(context, scene.slotName ?: "Imported", scene)
+                    ?: error("Could not save imported scene")
+                val slots = SceneRepository.listSceneSlots(context)
+                applyLoadedSceneData(scene, meta.id, "Imported ${meta.name}")
+                _uiState.update { it.copy(sceneSlots = slots, sideMenu = SideMenu.NONE) }
+            }
+            is SceneRepository.Document.Pose -> {
+                _uiState.update { it.copy(savedStances = listOf(doc.preset) + it.savedStances,
+                    sideMenu = SideMenu.POSE_PRESET_MENU, statusMessage = "Imported ${doc.preset.name}") }
+                persistStudioLibrary()
+            }
+        }
+    }
+
+    fun exportJson(context: Context, uri: Uri, pose: Boolean) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = if (pose) SceneRepository.poseJson(requireNotNull(state.selectedCharacter), "Pose")
+                    else SceneRepository.sceneJson(PersistedSceneData(state.characters, state.props, state.light,
+                        state.camera, state.savedCameraViews, state.savedStances))
+                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
+                }
+            }
+            _uiState.update { it.copy(statusMessage = if (result.isSuccess) "JSON exported" else "Export failed") }
+        }
+    }
+
+    fun mapBones(id: String, mapping: Map<Int, JointId>) {
+        val asset = _uiState.value.importedMeshes[id] ?: return
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.Default) { asset.remap(mapping) }
+            if (_uiState.value.importedMeshes[id] !== asset) return@launch
+            appContextRef?.let { SceneRepository.saveBoneMap(it, updated) }
+            _uiState.update { it.copy(importedMeshes = it.importedMeshes + (id to updated)) }
         }
     }
 
@@ -1057,7 +1123,7 @@ class PoserViewModel : ViewModel() {
         _uiState.update { cur ->
             val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
             if (ch.locked) return@update cur
-            val clamped = BodyMorphs(
+            val clamped = ch.bodyMorphs.copy(
                 muscle = morphs.muscle.coerceIn(0f, 1f),
                 weight = morphs.weight.coerceIn(0f, 1f),
                 skinny = morphs.skinny.coerceIn(0f, 1f)
@@ -1068,6 +1134,22 @@ class PoserViewModel : ViewModel() {
                     if (it.id == ch.id) it.copy(bodyMorphs = clamped) else it
                 }
             )
+        }
+    }
+
+    // A null part resets only regional edits. Preserve the preset and whole-body sliders.
+    fun editBodyPart(targetId: String, part: BodyPart?, percent: Int, label: String) {
+        val cur = _uiState.value
+        val target = cur.characters.firstOrNull { it.id == targetId } ?: return
+        if (target.locked || target.isCustomMainModel) return
+        val morphs = if (part == null) target.bodyMorphs.copy(parts = emptyMap())
+            else target.bodyMorphs.withPart(part, percent)
+        if (morphs == target.bodyMorphs) return
+        beginHistoryBatch(label)
+        _uiState.update { state ->
+            state.copy(characters = state.characters.map {
+                if (it.id == targetId) it.copy(bodyMorphs = morphs) else it
+            })
         }
     }
 

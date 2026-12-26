@@ -20,7 +20,8 @@ data class EmbeddedJoint(
 data class RiggedSkeletonData(
     val restPositions: Map<JointId, Vec3>,
     val source: SkeletonSource,
-    val embeddedBoneCount: Int = 0
+    val embeddedBoneCount: Int = 0,
+    val mapping: Map<Int, JointId> = emptyMap()
 )
 
 object SkeletonAutoRigger {
@@ -45,7 +46,8 @@ object SkeletonAutoRigger {
         halfExtents: Vec3,
         embeddedJoints: List<EmbeddedJoint> = emptyList(),
         rawSkinJointIndices: IntArray? = null,
-        rawSkinWeights: FloatArray? = null
+        rawSkinWeights: FloatArray? = null,
+        mapping: Map<Int, JointId>? = null
     ): Pair<RiggedSkeletonData, Pair<FloatArray, FloatArray>> {
         val autoPositions = fitHumanoidRestPositions(verts, halfExtents)
 
@@ -63,7 +65,7 @@ object SkeletonAutoRigger {
         val embeddedToJointId = IntArray(embeddedJoints.size) { -1 }
 
         for ((idx, ej) in embeddedJoints.withIndex()) {
-            val matched = matchJointIdByName(ej.name)
+            val matched = if (mapping == null) matchJointIdByName(ej.name) else mapping[idx]
             if (matched != null) {
                 embeddedToJointId[idx] = matched.ordinal
                 if (!mappedRest.containsKey(matched)) {
@@ -73,7 +75,7 @@ object SkeletonAutoRigger {
         }
 
         // Spatial fallback for unnamed or custom bone names
-        if (mappedRest.size < 6) {
+        if (mapping == null && mappedRest.size < 6) {
             for ((idx, ej) in embeddedJoints.withIndex()) {
                 if (embeddedToJointId[idx] >= 0) continue
                 var bestJ: JointId? = null
@@ -122,7 +124,12 @@ object SkeletonAutoRigger {
         return RiggedSkeletonData(
             restPositions = mergedRest,
             source = SkeletonSource.EMBEDDED,
-            embeddedBoneCount = embeddedJoints.size
+            embeddedBoneCount = embeddedJoints.size,
+            mapping = buildMap {
+                for ((i, ordinal) in embeddedToJointId.withIndex()) {
+                    if (ordinal >= 0) put(i, JointId.entries[ordinal])
+                }
+            }
         ) to finalWeights
     }
 
@@ -468,7 +475,7 @@ object SkeletonAutoRigger {
         return (p - proj).length()
     }
 
-    private fun matchJointIdByName(rawName: String): JointId? {
+    internal fun matchJointIdByName(rawName: String): JointId? {
         val n = rawName.lowercase()
             .replace("mixamorig:", "")
             .replace("bip01", "")

@@ -4,8 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.opengl.Matrix
 import android.provider.OpenableColumns
-import android.util.Base64
+import java.util.Base64
 import com.example.model.Vec3
+import com.example.model.JointId
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -20,7 +21,8 @@ import kotlin.math.sqrt
 
 enum class ModelFormat(val extension: String, val badge: String) {
     GLB("glb", "GLB"),
-    FBX("fbx", "FBX")
+    GLTF("gltf", "glTF"), FBX("fbx", "FBX"), OBJ("obj", "OBJ"), STL("stl", "STL"),
+    THREE_MF("3mf", "3MF"), USD("usd", "USD"), USDA("usda", "USDA"), USDC("usdc", "USDC"), USDZ("usdz", "USDZ")
 }
 
 data class ImportedMeshAsset(
@@ -35,11 +37,25 @@ data class ImportedMeshAsset(
     val sourceSizeBytes: Long,
     val isBundled: Boolean = false,
     val assetPath: String? = null,
+    val sourceBones: List<EmbeddedJoint> = emptyList(),
+    val sourceIndices: IntArray? = null,
+    val sourceWeights: FloatArray? = null,
     val riggedSkeleton: RiggedSkeletonData = RiggedSkeletonData(
         restPositions = emptyMap(),
         source = SkeletonSource.AUTO_ATTACHED
     )
 ) {
+    fun remap(mapping: Map<Int, JointId>): ImportedMeshAsset {
+        require(sourceBones.isNotEmpty() && mapping.keys.all { it in sourceBones.indices })
+        val (rig, skin) = SkeletonAutoRigger.attachOrMapSkeleton(
+            meshData.vertices, halfExtents, sourceBones, sourceIndices, sourceWeights, mapping
+        )
+        return copy(riggedSkeleton = rig, meshData = MeshData(
+            meshData.vertices, meshData.indices, meshData.isLines, meshData.intIndices,
+            skin.first, skin.second, meshData.uv, meshData.materials
+        ))
+    }
+
     val skeletonSource: SkeletonSource
         get() = riggedSkeleton.source
 }
@@ -166,6 +182,17 @@ object ModelLoader {
         assetPath: String? = null,
         stableId: String? = null
     ): ImportedMeshAsset {
+        return parseBundle(ImportBundle.single(fileName, bytes), isBundled, assetPath, stableId)
+    }
+
+    internal fun parseBundle(
+        bundle: ImportBundle,
+        isBundled: Boolean = false,
+        assetPath: String? = null,
+        stableId: String? = null
+    ): ImportedMeshAsset {
+        val bytes = bundle.bytes
+        val fileName = bundle.primary.substringAfterLast('/')
         val cleanName = fileName.substringBeforeLast('.').ifBlank { fileName }
         val ext = fileName.substringAfterLast('.', "").lowercase()
 
@@ -173,24 +200,41 @@ object ModelLoader {
         val built: RawMeshBuilder = when {
             isGlb(bytes) -> {
                 format = ModelFormat.GLB
-                parseGlb(bytes)
+                parseGlb(bytes, bundle)
             }
             isBinaryFbx(bytes) -> {
                 format = ModelFormat.FBX
-                parseBinaryFbx(bytes)
+                parseBinaryFbx(bytes, bundle)
             }
-            looksLikeAsciiJsonGltf(bytes) -> {
-                throw IllegalArgumentException("ASCII .gltf files with external .bin buffers are not supported. Please export as binary .glb or .fbx.")
+            ext == "gltf" || looksLikeAsciiJsonGltf(bytes) -> {
+                format = ModelFormat.GLTF
+                parseGltf(JSONObject(bytes.decodeToString()), null, bundle)
+            }
+            ext == "obj" -> {
+                format = ModelFormat.OBJ
+                StaticMeshes.obj(bundle)
+            }
+            ext == "stl" -> {
+                format = ModelFormat.STL
+                StaticMeshes.stl(bytes)
+            }
+            ext == "3mf" -> {
+                format = ModelFormat.THREE_MF
+                StaticMeshes.threeMf(bytes)
+            }
+            ext in setOf("usd", "usda", "usdc", "usdz") -> {
+                format = ModelFormat.valueOf(ext.uppercase())
+                StaticMeshes.usd(bytes, ext == "usdz")
             }
             ext == "fbx" || looksLikeAsciiFbx(bytes) -> {
                 format = ModelFormat.FBX
-                parseAsciiFbx(bytes)
+                parseAsciiFbx(bytes, bundle)
             }
             ext == "glb" -> {
                 throw IllegalArgumentException("Invalid GLB header. Ensure the file is a valid glTF 2.0 binary (.glb).")
             }
             else -> {
-                throw IllegalArgumentException("Unsupported format. Select a .glb or .fbx 3D model file.")
+                throw IllegalArgumentException("Unsupported model format: $fileName")
             }
         }
 
@@ -202,7 +246,7 @@ object ModelLoader {
             name = cleanName,
             format = format,
             builder = built,
-            sourceSizeBytes = bytes.size.toLong(),
+            sourceSizeBytes = bundle.size,
             isBundled = isBundled,
             assetPath = assetPath,
             stableId = stableId
@@ -252,7 +296,7 @@ object ModelLoader {
     // GLB (glTF 2.0 Binary) Parser
     // -------------------------------------------------------------------------
 
-    private fun parseGlb(bytes: ByteArray): RawMeshBuilder {
+    private fun parseGlb(bytes: ByteArray, bundle: ImportBundle): RawMeshBuilder {
         val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val magic = header.int
         val version = header.int
@@ -283,18 +327,45 @@ object ModelLoader {
 
         val jsonStr = jsonBytes?.toString(Charsets.UTF_8)
             ?: throw IllegalArgumentException("GLB missing JSON chunk.")
-        val root = JSONObject(jsonStr)
+        return parseGltf(JSONObject(jsonStr), binChunk, bundle)
+    }
+
+    private fun parseGltf(root: JSONObject, binChunk: ByteArray?, bundle: ImportBundle): RawMeshBuilder {
+        require(root.getJSONObject("asset").getString("version").startsWith("2.")) { "Expected glTF 2.x" }
         val meshesArr = root.optJSONArray("meshes")
             ?: throw IllegalArgumentException("GLB contains no meshes.")
 
         // Resolve buffer 0 (either BIN chunk or embedded base64 data URI)
-        val buffers = resolveGltfBuffers(root.optJSONArray("buffers"), binChunk)
+        val buffers = resolveGltfBuffers(root.optJSONArray("buffers"), binChunk, bundle)
         val bufferViews = root.optJSONArray("bufferViews")
         val accessors = root.optJSONArray("accessors")
             ?: throw IllegalArgumentException("GLB contains no geometry accessors.")
 
         val builder = RawMeshBuilder()
         val nodes = root.optJSONArray("nodes")
+        val images = mutableMapOf<Int, ByteArray>()
+        fun material(index: Int): SurfaceMaterial {
+            val pbr = root.optJSONArray("materials")?.optJSONObject(index)?.optJSONObject("pbrMetallicRoughness")
+            val color = pbr?.optJSONArray("baseColorFactor")?.let {
+                Vec3(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat())
+            } ?: Vec3(1f, 1f, 1f)
+            val texture = pbr?.optJSONObject("baseColorTexture") ?: return SurfaceMaterial(color)
+            val source = root.getJSONArray("textures").getJSONObject(texture.getInt("index")).getInt("source")
+            val data = images.getOrPut(source) {
+                val image = root.getJSONArray("images").getJSONObject(source)
+                val uri = image.optString("uri")
+                when {
+                    uri.startsWith("data:") -> Base64.getMimeDecoder().decode(uri.substringAfter(";base64,"))
+                    uri.isNotEmpty() -> bundle.resource(uri)
+                    else -> {
+                        val view = requireNotNull(bufferViews).getJSONObject(image.getInt("bufferView"))
+                        val start = view.optInt("byteOffset")
+                        buffers[view.getInt("buffer")].copyOfRange(start, start + view.getInt("byteLength"))
+                    }
+                }
+            }
+            return SurfaceMaterial(color, data)
+        }
         val skinsArr = root.optJSONArray("skins")
 
         if (nodes != null && nodes.length() > 0) {
@@ -384,6 +455,7 @@ object ModelLoader {
                             bufferViews = bufferViews,
                             buffers = buffers,
                             skinJointMap = skinJointMaps[skinIdx],
+                            material = ::material,
                             out = builder
                         )
                     }
@@ -416,6 +488,7 @@ object ModelLoader {
                     bufferViews = bufferViews,
                     buffers = buffers,
                     skinJointMap = null,
+                    material = ::material,
                     out = builder
                 )
             }
@@ -424,7 +497,7 @@ object ModelLoader {
         return builder
     }
 
-    private fun resolveGltfBuffers(buffersArr: JSONArray?, binChunk: ByteArray?): List<ByteArray> {
+    private fun resolveGltfBuffers(buffersArr: JSONArray?, binChunk: ByteArray?, bundle: ImportBundle): List<ByteArray> {
         val result = ArrayList<ByteArray>()
         if (buffersArr == null || buffersArr.length() == 0) {
             if (binChunk != null) result.add(binChunk)
@@ -437,10 +510,11 @@ object ModelLoader {
                 uri.isEmpty() && i == 0 && binChunk != null -> binChunk
                 uri.startsWith("data:") && uri.contains(";base64,") -> {
                     val b64 = uri.substringAfter(";base64,")
-                    Base64.decode(b64, Base64.DEFAULT)
+                    Base64.getMimeDecoder().decode(b64)
                 }
-                else -> binChunk ?: ByteArray(0)
+                else -> bundle.resource(uri)
             }
+            require(bytes.size >= obj.getInt("byteLength")) { "Truncated glTF buffer $i" }
             result.add(bytes)
         }
         return result
@@ -509,6 +583,7 @@ object ModelLoader {
         bufferViews: JSONArray?,
         buffers: List<ByteArray>,
         skinJointMap: IntArray?,
+        material: (Int) -> SurfaceMaterial,
         out: RawMeshBuilder
     ) {
         val primitives = mesh.optJSONArray("primitives") ?: return
@@ -535,12 +610,12 @@ object ModelLoader {
             if (!attrs.has("POSITION")) continue
 
             val posAccessorIdx = attrs.getInt("POSITION")
-            val positions = readGltfVec3Accessor(posAccessorIdx, accessors, bufferViews, buffers) ?: continue
+            val positions = readGltfVector(posAccessorIdx, accessors, bufferViews, buffers) ?: continue
             val vertCount = positions.size / 3
             if (vertCount == 0) continue
 
             val normals = if (attrs.has("NORMAL")) {
-                readGltfVec3Accessor(attrs.getInt("NORMAL"), accessors, bufferViews, buffers)
+                readGltfVector(attrs.getInt("NORMAL"), accessors, bufferViews, buffers)
             } else null
 
             val jointIds = if (skinJointMap != null && attrs.has("JOINTS_0")) {
@@ -599,9 +674,15 @@ object ModelLoader {
                 computeSmoothNormals(worldPos, triIndices)
             }
 
+            val uv = attrs.optInt("TEXCOORD_0", -1).takeIf { it >= 0 }?.let {
+                readGltfVector(it, accessors, bufferViews, buffers, 2)
+            }
+            out.material(material(prim.optInt("material", -1)))
             val baseVertex = out.vertexCount
             for (v in 0 until vertCount) {
                 val i3 = v * 3
+                out.nextU = uv?.getOrNull(2 * v) ?: 0f
+                out.nextV = uv?.getOrNull(2 * v + 1) ?: 0f
                 if (hasPrimSkin) {
                     val i4 = v * 4
                     val map = skinJointMap!!
@@ -649,7 +730,7 @@ object ModelLoader {
         val bufIdx = bv.optInt("buffer", 0)
         val buf = buffers.getOrNull(bufIdx) ?: return null
 
-        val count = acc.optInt("count", 0)
+        val count = acc.optInt("count", 0).also { require(it in 0..1_500_000) }
         val compType = acc.optInt("componentType", 5121)
         val accOffset = acc.optInt("byteOffset", 0)
         val bvOffset = bv.optInt("byteOffset", 0)
@@ -691,7 +772,7 @@ object ModelLoader {
         val bufIdx = bv.optInt("buffer", 0)
         val buf = buffers.getOrNull(bufIdx) ?: return null
 
-        val count = acc.optInt("count", 0)
+        val count = acc.optInt("count", 0).also { require(it in 0..1_500_000) }
         val compType = acc.optInt("componentType", 5126)
         val accOffset = acc.optInt("byteOffset", 0)
         val bvOffset = bv.optInt("byteOffset", 0)
@@ -712,11 +793,12 @@ object ModelLoader {
         return out
     }
 
-    private fun readGltfVec3Accessor(
+    private fun readGltfVector(
         accessorIdx: Int,
         accessors: JSONArray,
         bufferViews: JSONArray?,
-        buffers: List<ByteArray>
+        buffers: List<ByteArray>,
+        components: Int = 3
     ): FloatArray? {
         if (accessorIdx !in 0 until accessors.length() || bufferViews == null) return null
         val acc = accessors.getJSONObject(accessorIdx)
@@ -726,23 +808,23 @@ object ModelLoader {
         val bufIdx = bv.optInt("buffer", 0)
         val buf = buffers.getOrNull(bufIdx) ?: return null
 
-        val count = acc.optInt("count", 0)
+        val count = acc.optInt("count", 0).also { require(it in 0..1_500_000) }
         val compType = acc.optInt("componentType", 5126)
         val accOffset = acc.optInt("byteOffset", 0)
         val bvOffset = bv.optInt("byteOffset", 0)
         val compSize = gltfComponentSize(compType)
-        val stride = bv.optInt("byteStride", 0).let { if (it > 0) it else compSize * 3 }
+        val stride = bv.optInt("byteStride", 0).let { if (it > 0) it else compSize * components }
         val normalized = acc.optBoolean("normalized", false)
 
         val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
-        val out = FloatArray(count * 3)
+        val out = FloatArray(count * components)
         val base = bvOffset + accOffset
         for (i in 0 until count) {
             val off = base + i * stride
-            if (off + compSize * 3 > buf.size) break
-            out[i * 3] = readGltfScalar(bb, off, compType, normalized)
-            out[i * 3 + 1] = readGltfScalar(bb, off + compSize, compType, normalized)
-            out[i * 3 + 2] = readGltfScalar(bb, off + compSize * 2, compType, normalized)
+            if (off + compSize * components > buf.size) break
+            out[i * components] = readGltfScalar(bb, off, compType, normalized)
+            out[i * components + 1] = readGltfScalar(bb, off + compSize, compType, normalized)
+            if (components == 3) out[i * components + 2] = readGltfScalar(bb, off + compSize * 2, compType, normalized)
         }
         return out
     }
@@ -761,7 +843,7 @@ object ModelLoader {
         val bufIdx = bv.optInt("buffer", 0)
         val buf = buffers.getOrNull(bufIdx) ?: return null
 
-        val count = acc.optInt("count", 0)
+        val count = acc.optInt("count", 0).also { require(it in 0..1_500_000) }
         val compType = acc.optInt("componentType", 5123)
         val accOffset = acc.optInt("byteOffset", 0)
         val bvOffset = bv.optInt("byteOffset", 0)
@@ -994,7 +1076,8 @@ object ModelLoader {
         val normals: FloatArray?,
         val normalIndices: IntArray?,
         val normalMapping: String,
-        val normalRef: String
+        val normalRef: String,
+        val uv: FloatArray?, val uvIndices: IntArray?
     )
 
     private data class FbxClusterData(
@@ -1003,7 +1086,7 @@ object ModelLoader {
         val weights: FloatArray
     )
 
-    private fun parseBinaryFbx(bytes: ByteArray): RawMeshBuilder {
+    private fun parseBinaryFbx(bytes: ByteArray, bundle: ImportBundle): RawMeshBuilder {
         val reader = FbxBinaryReader(bytes)
         val roots = reader.readRootNodes()
         val objectsNode = roots.firstOrNull { it.name == "Objects" }
@@ -1045,7 +1128,9 @@ object ModelLoader {
                         normals = normals,
                         normalIndices = normalIndices,
                         normalMapping = mapping,
-                        normalRef = refType
+                        normalRef = refType,
+                        uv = extractFbxFloatArray(child.child("LayerElementUV")?.child("UV")),
+                        uvIndices = extractFbxIntArray(child.child("LayerElementUV")?.child("UVIndex"))
                     )
                 }
                 "Model" -> {
@@ -1161,6 +1246,9 @@ object ModelLoader {
             }
         }
 
+        val texture = objectsNode.children.firstOrNull { it.name == "Texture" }
+        val relative = texture?.child("RelativeFilename")?.properties?.firstOrNull() as? String
+        applyFbxTexture(builder, bundle, relative)
         for ((geomId, geom) in geometries) {
             val worldMat = resolveModelWorldMatrix(geomToModel[geomId])
             appendFbxMesh(
@@ -1170,6 +1258,7 @@ object ModelLoader {
                 normalIndices = geom.normalIndices,
                 normalMapping = geom.normalMapping,
                 normalRef = geom.normalRef,
+                uv = geom.uv, uvIndices = geom.uvIndices,
                 worldMat = worldMat,
                 ctrlVertInfluences = geomInfluences[geomId],
                 out = builder
@@ -1231,7 +1320,13 @@ object ModelLoader {
     // ASCII FBX Parser
     // -------------------------------------------------------------------------
 
-    private fun parseAsciiFbx(bytes: ByteArray): RawMeshBuilder {
+    private fun applyFbxTexture(out: RawMeshBuilder, bundle: ImportBundle, path: String?) {
+        if (path.isNullOrBlank()) return
+        val image = runCatching { bundle.resource(path) }.getOrNull() ?: return
+        out.material(SurfaceMaterial(image = image))
+    }
+
+    private fun parseAsciiFbx(bytes: ByteArray, bundle: ImportBundle): RawMeshBuilder {
         val text = String(bytes, Charsets.UTF_8)
         val builder = RawMeshBuilder()
 
@@ -1327,6 +1422,8 @@ object ModelLoader {
         }
 
         val geomHeaderRegex = Regex("""Geometry:\s*(\d+)\s*,\s*"[^"]*"\s*,\s*"Mesh"\s*\{""")
+        applyFbxTexture(builder, bundle, Regex("RelativeFilename:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.get(1))
         val matches = geomHeaderRegex.findAll(text).toList()
 
         if (matches.isEmpty()) {
@@ -1339,6 +1436,8 @@ object ModelLoader {
                     polyIndices = polyIdx,
                     normals = norms,
                     normalIndices = extractAsciiIntList(text, "NormalsIndex:"),
+                    uv = extractAsciiNumberList(text, "UV:")?.toFloatArray(),
+                    uvIndices = extractAsciiIntList(text, "UVIndex:"),
                     normalMapping = "ByPolygonVertex",
                     normalRef = "Direct",
                     worldMat = Math3D.identity(),
@@ -1366,6 +1465,8 @@ object ModelLoader {
                 polyIndices = polyIdx,
                 normals = norms,
                 normalIndices = normIdx,
+                uv = extractAsciiNumberList(block, "UV:")?.toFloatArray(),
+                uvIndices = extractAsciiIntList(block, "UVIndex:"),
                 normalMapping = mapping,
                 normalRef = refType,
                 worldMat = Math3D.identity(),
@@ -1443,6 +1544,7 @@ object ModelLoader {
         normalIndices: IntArray?,
         normalMapping: String,
         normalRef: String,
+        uv: FloatArray?, uvIndices: IntArray?,
         worldMat: FloatArray,
         ctrlVertInfluences: Map<Int, List<Pair<Int, Float>>>? = null,
         out: RawMeshBuilder
@@ -1494,7 +1596,10 @@ object ModelLoader {
             return if (len > 1e-6f) Vec3(tx / len, ty / len, tz / len) else null
         }
 
-        fun addFbxCornerVertex(ctrlV: Int, p: Vec3, n: Vec3): Int {
+        fun addFbxCornerVertex(ctrlV: Int, p: Vec3, n: Vec3, slot: Int): Int {
+            val i = uvIndices?.getOrNull(slot) ?: if (uv?.size == 2 * vertCount) ctrlV else slot
+            out.nextU = uv?.getOrNull(i * 2) ?: 0f
+            out.nextV = 1f - (uv?.getOrNull(i * 2 + 1) ?: 1f)
             val rawInf = ctrlVertInfluences?.get(ctrlV)
             if (rawInf.isNullOrEmpty()) {
                 return out.addVertex(p.x, p.y, p.z, n.x, n.y, n.z)
@@ -1551,9 +1656,9 @@ object ModelLoader {
                         val n1 = resolveFbxNormal(s1, v1) ?: faceN
                         val n2 = resolveFbxNormal(s2, v2) ?: faceN
 
-                        val a = addFbxCornerVertex(v0, p0, n0)
-                        val b = addFbxCornerVertex(v1, p1, n1)
-                        val c = addFbxCornerVertex(v2, p2, n2)
+                        val a = addFbxCornerVertex(v0, p0, n0, s0)
+                        val b = addFbxCornerVertex(v1, p1, n1, s1)
+                        val c = addFbxCornerVertex(v2, p2, n2, s2)
                         out.addTriangle(a, b, c)
                     }
                 }
@@ -1677,12 +1782,14 @@ object ModelLoader {
             EmbeddedJoint(name = ej.name, position = Vec3(px, py, pz))
         }
 
+        val sourceIndices = if (builder.hasRawSkinData) builder.toRawSkinIndices() else null
+        val sourceWeights = if (builder.hasRawSkinData) builder.toRawSkinWeights() else null
         val (riggedSkeleton, skinBuffers) = SkeletonAutoRigger.attachOrMapSkeleton(
             verts = verts,
             halfExtents = halfExtents,
             embeddedJoints = normalizedEmbeddedJoints,
-            rawSkinJointIndices = if (builder.hasRawSkinData) builder.toRawSkinIndices() else null,
-            rawSkinWeights = if (builder.hasRawSkinData) builder.toRawSkinWeights() else null
+            rawSkinJointIndices = sourceIndices,
+            rawSkinWeights = sourceWeights
         )
 
         val meshData = MeshData(
@@ -1691,7 +1798,9 @@ object ModelLoader {
             isLines = false,
             intIndices = idx,
             boneIndices = skinBuffers.first,
-            boneWeights = skinBuffers.second
+            boneWeights = skinBuffers.second,
+            uv = builder.textureCoordinates(),
+            materials = builder.ranges
         )
 
         return ImportedMeshAsset(
@@ -1706,17 +1815,43 @@ object ModelLoader {
             sourceSizeBytes = sourceSizeBytes,
             isBundled = isBundled,
             assetPath = assetPath,
+            sourceBones = normalizedEmbeddedJoints,
+            sourceIndices = sourceIndices,
+            sourceWeights = sourceWeights,
             riggedSkeleton = riggedSkeleton
         )
     }
 
-    private class RawMeshBuilder {
+    internal class RawMeshBuilder {
+        private val uv = FloatList(1024)
+        var nextU = 0f
+        var nextV = 0f
+        val ranges = mutableListOf<MaterialRange>()
+        fun material(value: SurfaceMaterial) {
+            if (ranges.lastOrNull()?.firstIndex == indexCount) ranges.removeAt(ranges.lastIndex)
+            if (ranges.lastOrNull()?.material == value) return
+            if (ranges.isEmpty() && indexCount > 0) ranges.add(MaterialRange(0, SurfaceMaterial()))
+            require(ranges.size < 4096) { "Too many material groups" }
+            ranges.add(MaterialRange(indexCount, value))
+        }
+        fun textureCoordinates() = if (ranges.any { it.material.image != null }) uv.toFloatArray() else null
+
         private val verts = FloatList(2048)
         private val indices = IntList(2048)
         private val rawSkinJoints = IntList(1024)
         private val rawSkinWeights = FloatList(1024)
         val embeddedJoints = ArrayList<EmbeddedJoint>()
         var hasRawSkinData: Boolean = false
+            set(value) {
+                if (value && !field) {
+                    // A glTF can contain static primitives before its first skinned one.
+                    repeat(vertexCount * 4) {
+                        rawSkinJoints.add(0)
+                        rawSkinWeights.add(0f)
+                    }
+                }
+                field = value
+            }
 
         val vertexCount: Int
             get() = verts.size / 6
@@ -1728,13 +1863,18 @@ object ModelLoader {
             x: Float, y: Float, z: Float,
             nx: Float, ny: Float, nz: Float,
             j0: Int = 0, j1: Int = 0, j2: Int = 0, j3: Int = 0,
-            w0: Float = 0f, w1: Float = 0f, w2: Float = 0f, w3: Float = 0f
+            w0: Float = 0f, w1: Float = 0f, w2: Float = 0f, w3: Float = 0f,
+            u: Float = nextU, v: Float = nextV
         ): Int {
+            require(vertexCount < 500_000) { "Mesh exceeds 500,000 vertices" }
+            uv.add(u); uv.add(v)
             val idx = verts.size / 6
             verts.add(x); verts.add(y); verts.add(z)
             verts.add(nx); verts.add(ny); verts.add(nz)
-            rawSkinJoints.add(j0); rawSkinJoints.add(j1); rawSkinJoints.add(j2); rawSkinJoints.add(j3)
-            rawSkinWeights.add(w0); rawSkinWeights.add(w1); rawSkinWeights.add(w2); rawSkinWeights.add(w3)
+            if (hasRawSkinData) {
+                rawSkinJoints.add(j0); rawSkinJoints.add(j1); rawSkinJoints.add(j2); rawSkinJoints.add(j3)
+                rawSkinWeights.add(w0); rawSkinWeights.add(w1); rawSkinWeights.add(w2); rawSkinWeights.add(w3)
+            }
             return idx
         }
 

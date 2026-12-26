@@ -12,7 +12,9 @@ class MeshData(
     val isLines: Boolean = false,
     val intIndices: IntArray? = null,
     val boneIndices: FloatArray? = null, // 4 floats per vertex (JointId.ordinal)
-    val boneWeights: FloatArray? = null  // 4 floats per vertex (normalized sum = 1)
+    val boneWeights: FloatArray? = null, // 4 floats per vertex (normalized sum = 1)
+    val uv: FloatArray? = null,
+    val materials: List<MaterialRange> = emptyList()
 )
 
 object MeshGenerator {
@@ -501,7 +503,7 @@ object MeshGenerator {
         val backPush: Float = 0f
     )
 
-    private fun Builder.addLoftedRings(rings: List<LoftRing>, segs: Int = 20) {
+    private fun Builder.addLoftedRings(rings: List<LoftRing>, segs: Int = 20, morph: SegmentMorph? = null) {
         if (rings.size < 2) return
         val nRings = rings.size
         val cols = segs + 1
@@ -522,9 +524,12 @@ object MeshGenerator {
                 if (st < 0f && r.backPush != 0f) {
                     zLocal += st * st * r.backPush
                 }
-                px[i][j] = ct * r.rx
+                val x = ct * r.rx
+                val z = zLocal + r.offsetZ
+                val point = morph?.deform(x, r.y, z)
+                px[i][j] = point?.x ?: x
                 py[i][j] = r.y
-                pz[i][j] = zLocal + r.offsetZ
+                pz[i][j] = point?.z ?: z
             }
         }
 
@@ -570,7 +575,7 @@ object MeshGenerator {
         }
     }
 
-    fun sculptedTorso(): MeshData = Builder().apply {
+    fun sculptedTorso(morph: SegmentMorph? = null): MeshData = Builder().apply {
         // Normalized inside -0.5..+0.5 height, width ~1.0, depth ~1.0; sculpted ribcage, pectorals, scapulae
         addLoftedRings(
             listOf(
@@ -583,11 +588,12 @@ object MeshGenerator {
                 LoftRing(0.49f,  0.24f, 0.24f, -0.01f),                                        // Trapezius base
                 LoftRing(0.50f,  0.06f, 0.06f, -0.01f)
             ),
-            segs = 22
+            segs = 22,
+            morph = morph
         )
     }.build()
 
-    fun sculptedPelvis(): MeshData = Builder().apply {
+    fun sculptedPelvis(morph: SegmentMorph? = null): MeshData = Builder().apply {
         // Normalized hips/iliac crest with subtle glute contour on -Z
         addLoftedRings(
             listOf(
@@ -598,11 +604,12 @@ object MeshGenerator {
                 LoftRing(0.42f,  0.42f, 0.40f, 0.00f),
                 LoftRing(0.50f,  0.08f, 0.08f, 0.00f)
             ),
-            segs = 20
+            segs = 20,
+            morph = morph
         )
     }.build()
 
-    fun sculptedAbdomen(): MeshData = Builder().apply {
+    fun sculptedAbdomen(morph: SegmentMorph? = null): MeshData = Builder().apply {
         // Tapered waist / lumbar curve bridging pelvis to ribcage
         addLoftedRings(
             listOf(
@@ -613,11 +620,12 @@ object MeshGenerator {
                 LoftRing(0.46f,  0.44f, 0.42f, 0.00f),
                 LoftRing(0.50f,  0.08f, 0.08f, 0.00f)
             ),
-            segs = 20
+            segs = 20,
+            morph = morph
         )
     }.build()
 
-    fun sculptedUpperArm(): MeshData = Builder().apply {
+    fun sculptedUpperArm(morph: SegmentMorph? = null): MeshData = Builder().apply {
         // +Y is shoulder (deltoid cap), -Y is elbow
         addLoftedRings(
             listOf(
@@ -628,7 +636,8 @@ object MeshGenerator {
                 LoftRing(0.40f,  0.52f, 0.50f, 0.0f),                      // Deltoid swell
                 LoftRing(0.50f,  0.08f, 0.08f, 0.0f)
             ),
-            segs = 18
+            segs = 18,
+            morph = morph
         )
     }.build()
 
@@ -647,7 +656,7 @@ object MeshGenerator {
         )
     }.build()
 
-    fun sculptedThigh(): MeshData = Builder().apply {
+    fun sculptedThigh(morph: SegmentMorph? = null): MeshData = Builder().apply {
         // +Y is hip/glute tie-in, -Y is knee taper with forward quadriceps bow
         addLoftedRings(
             listOf(
@@ -658,11 +667,12 @@ object MeshGenerator {
                 LoftRing(0.42f,  0.50f, 0.52f, -0.02f),                    // Hip socket
                 LoftRing(0.50f,  0.08f, 0.08f, 0.0f)
             ),
-            segs = 20
+            segs = 20,
+            morph = morph
         )
     }.build()
 
-    fun sculptedShin(): MeshData = Builder().apply {
+    fun sculptedShin(morph: SegmentMorph? = null): MeshData = Builder().apply {
         // +Y is knee, upper-back calf gastrocnemius swell tapering to slim ankle
         addLoftedRings(
             listOf(
@@ -673,7 +683,8 @@ object MeshGenerator {
                 LoftRing(0.38f,  0.42f, 0.42f, 0.01f),                     // Knee
                 LoftRing(0.50f,  0.07f, 0.07f, 0.0f)
             ),
-            segs = 18
+            segs = 18,
+            morph = morph
         )
     }.build()
 

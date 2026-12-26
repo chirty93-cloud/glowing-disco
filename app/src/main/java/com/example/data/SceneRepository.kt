@@ -6,10 +6,13 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.edit
 import com.example.engine.ImportedMeshAsset
 import com.example.engine.ModelLoader
+import com.example.engine.SkeletonAutoRigger
 import com.example.model.BodyMeshStyle
 import com.example.model.BodyMorphs
+import com.example.model.BodyPart
 import com.example.model.BodyProportions
 import com.example.model.CameraPreset
 import com.example.model.CameraProjection
@@ -163,6 +166,104 @@ object SceneRepository {
             savedStances = savedStances,
             slotName = root.optString("slotName").takeIf { it.isNotBlank() }
         )
+    }
+
+    fun sceneJson(data: PersistedSceneData): String = encodeSceneRoot(data, data.slotName).toString(2)
+
+    fun poseJson(character: CharacterEntity, name: String): String = JSONObject().apply {
+        put("format", "magic_poser_pose")
+        put("name", name)
+        put("pelvisOffsetY", character.pelvisOffsetY.toDouble())
+        put("joints", encodeJointMap(character.jointRotations))
+    }.toString(2)
+
+    sealed interface Document {
+        data class Scene(val data: PersistedSceneData) : Document
+        data class Pose(val preset: SavedStance) : Document
+    }
+
+    private fun importJoints(value: JSONObject): Map<JointId, Vec3> {
+        val joints = value.optJSONObject("joints") ?: value.optJSONObject("jointRotations")
+            ?: value.optJSONObject("bones") ?: error("No pose joints found")
+        val result = mutableMapOf<JointId, Vec3>()
+        for (key in joints.keys()) {
+            val id = JointId.entries.find { it.name.equals(key, true) }
+                ?: SkeletonAutoRigger.matchJointIdByName(key) ?: continue
+            val obj = joints.optJSONObject(key)
+            val array = joints.optJSONArray(key) ?: obj?.optJSONArray("rotation")
+            val rotation = when {
+                array != null && array.length() == 3 -> decodeVec3(array)
+                obj != null && obj.has("x") -> Vec3(obj.getDouble("x").toFloat(),
+                    obj.getDouble("y").toFloat(), obj.getDouble("z").toFloat())
+                else -> error("Expected three Euler angles for $key")
+            }
+            require(rotation.x.isFinite() && rotation.y.isFinite() && rotation.z.isFinite())
+            result[id] = rotation
+        }
+        require(joints.length() == 0 || result.isNotEmpty()) { "No recognized humanoid joints" }
+        return result
+    }
+
+    private fun poseOffset(pose: JSONObject): Float {
+        if (!pose.has("pelvisOffsetY")) return 0f
+        return pose.getDouble("pelvisOffsetY").toFloat().also {
+            require(it.isFinite()) { "Invalid pelvis offset" }
+        }
+    }
+
+    fun readDocument(json: String, fileName: String): Document {
+        val root = JSONObject(json)
+        val scene = root.optJSONObject("scene") ?: root
+        for (key in listOf("characters", "figures", "props", "savedViews", "savedStances")) {
+            require(!scene.has(key) || scene.optJSONArray(key) != null) { "Expected a list for $key" }
+        }
+        val characters = scene.optJSONArray("characters") ?: scene.optJSONArray("figures")
+        if (characters != null || scene.has("props")) {
+            require((characters?.length() ?: 0) + (scene.optJSONArray("props")?.length() ?: 0) <= 500)
+            if (characters != null) {
+                scene.put("characters", characters)
+                for (i in 0 until characters.length()) {
+                    val ch = characters.getJSONObject(i)
+                    val pose = ch.optJSONObject("pose") ?: ch
+                    if (pose.has("pelvisOffsetY")) ch.put("pelvisOffsetY", poseOffset(pose).toDouble())
+                    if (pose.has("joints") || pose.has("jointRotations") || pose.has("bones")) {
+                        ch.put("joints", encodeJointMap(importJoints(pose)))
+                    }
+                }
+            }
+            val decoded = decodeSceneRoot(scene)
+            val ids = decoded.characters.map { it.id } + decoded.props.map { it.id }
+            require(ids.none { it.isBlank() } && ids.distinct().size == ids.size) { "Invalid scene IDs" }
+            require(decoded.savedStances.distinctBy { it.id }.size == decoded.savedStances.size &&
+                decoded.savedViews.distinctBy { it.id }.size == decoded.savedViews.size) {
+                "Duplicate pose or camera view IDs"
+            }
+            return Document.Scene(decoded.copy(slotName = decoded.slotName ?: scene.optString("name", fileName)))
+        }
+        val pose = root.optJSONObject("pose") ?: root
+        return Document.Pose(SavedStance(
+            id = "saved_${UUID.randomUUID()}",
+            name = root.optString("name", pose.optString("name", fileName)).take(80),
+            pelvisOffsetY = poseOffset(pose),
+            jointRotations = importJoints(pose)
+        ))
+    }
+
+    fun saveBoneMap(context: Context, asset: ImportedMeshAsset) {
+        val json = JSONObject()
+        asset.riggedSkeleton.mapping.forEach { (index, joint) -> json.put(index.toString(), joint.name) }
+        context.getSharedPreferences("bone_maps", Context.MODE_PRIVATE).edit {
+            putString(asset.id, json.toString())
+        }
+    }
+
+    fun restoreBoneMap(context: Context, asset: ImportedMeshAsset): ImportedMeshAsset {
+        val saved = context.getSharedPreferences("bone_maps", Context.MODE_PRIVATE)
+            .getString(asset.id, null) ?: return asset
+        return runCatching {
+            val obj = JSONObject(saved)
+            asset.remap(obj.keys().asSequence().associate { it.toInt() to JointId.valueOf(obj.getString(it)) })
+        }.getOrDefault(asset)
     }
 
     suspend fun saveScene(context: Context, data: PersistedSceneData): Boolean = withContext(Dispatchers.IO) {
@@ -510,7 +611,7 @@ object SceneRepository {
         return result
     }
 
-    private fun encodeCharacter(ch: CharacterEntity) = JSONObject().apply {
+    internal fun encodeCharacter(ch: CharacterEntity) = JSONObject().apply {
         put("id", ch.id)
         put("type", ch.type.name)
         put("position", encodeVec3(ch.position))
@@ -537,13 +638,14 @@ object SceneRepository {
             put("muscle", ch.bodyMorphs.muscle.toDouble())
             put("weight", ch.bodyMorphs.weight.toDouble())
             put("skinny", ch.bodyMorphs.skinny.toDouble())
+            ch.bodyMorphs.parts.forEach { (part, percent) -> put(part.key, percent) }
         })
         put("material", encodeMat(ch.material))
         ch.customMeshId?.let { put("customMeshId", it) }
         ch.customName?.let { put("customName", it) }
     }
 
-    private fun decodeCharacter(o: JSONObject): CharacterEntity {
+    internal fun decodeCharacter(o: JSONObject): CharacterEntity {
         val type = runCatching { CharacterType.valueOf(o.optString("type")) }.getOrDefault(CharacterType.FEMALE_NEW)
         val hair = runCatching { HairStyle.valueOf(o.optString("HAIR")) }.getOrDefault(type.defaultHair)
         val styleOverride = o.optString("meshStyle").takeIf { it.isNotBlank() }?.let {
@@ -560,7 +662,13 @@ object SceneRepository {
             BodyMorphs(
                 muscle = m.optDouble("muscle", 0.0).toFloat().coerceIn(0f, 1f),
                 weight = m.optDouble("weight", 0.0).toFloat().coerceIn(0f, 1f),
-                skinny = m.optDouble("skinny", 0.0).toFloat().coerceIn(0f, 1f)
+                skinny = m.optDouble("skinny", 0.0).toFloat().coerceIn(0f, 1f),
+                parts = buildMap {
+                    for (part in BodyPart.entries) {
+                        val percent = m.optInt(part.key, 0).coerceIn(-100, 100)
+                        if (percent != 0) put(part, percent)
+                    }
+                }
             )
         } ?: BodyMorphs()
         return CharacterEntity(

@@ -355,6 +355,7 @@ fun PoserScreen(
                                     onSelectMeshStyle = viewModel::setBodyMeshStyle,
                                     onProportionsChange = viewModel::setBodyProportions,
                                     onBodyMorphsChange = viewModel::setBodyMorphs,
+                                    onEditBodyPart = viewModel::editBodyPart,
                                     onResetBodyShape = viewModel::resetBodyShape,
                                     onBeginHistory = viewModel::beginHistoryBatch,
                                     onEndHistory = viewModel::endHistoryBatch
@@ -479,7 +480,9 @@ fun PoserScreen(
                                 SideMenu.IMPORT_MODEL_MENU -> ImportModelPanel(
                                     uiState = uiState,
                                     strings = strings,
-                                    onImportUri = viewModel::importModelFromUri,
+                                    onImport = { viewModel.importFiles(context, it) },
+                                    onExport = { uri, pose -> viewModel.exportJson(context.applicationContext, uri, pose) },
+                                    onMapBones = viewModel::mapBones,
                                     onSetAsMainModel = viewModel::setAsMainModel,
                                     onAddImportedProp = viewModel::addImportedProp,
                                     onRemoveImportedAsset = viewModel::removeImportedAsset,
