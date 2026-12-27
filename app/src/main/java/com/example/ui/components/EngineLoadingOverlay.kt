@@ -120,7 +120,7 @@ fun EngineLoadingOverlay(
                 color = StudioSurfaceElevated,
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, StudioBorder),
-                shadowElevation = 12.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 360.dp)

@@ -160,21 +160,26 @@ class PoserViewModel : ViewModel() {
 
     init {
         viewModelScope.launch {
+            delay(120)
             var display = 0.0f
+            var lastEmitted = -1.0f
             while (display < 1.0f) {
                 val target = reportedEngineProgress.coerceIn(0.1f, 1.0f)
                 display = if (display < target) {
-                    (display + 0.08f).coerceAtMost(target)
+                    (display + 0.12f).coerceAtMost(target)
                 } else if (reportedEngineProgress >= 1.0f) {
                     1.0f
                 } else {
-                    (display + 0.02f).coerceAtMost(0.92f)
+                    (display + 0.04f).coerceAtMost(0.92f)
                 }
-                _uiState.update { it.copy(loadingProgress = display) }
+                if (kotlin.math.abs(display - lastEmitted) >= 0.005f || display >= 1.0f) {
+                    lastEmitted = display
+                    _uiState.update { it.copy(loadingProgress = display) }
+                }
                 if (display >= 1.0f && reportedEngineProgress >= 1.0f) break
-                delay(45)
+                delay(80)
             }
-            delay(260)
+            delay(220)
             _uiState.update { it.copy(loadingProgress = 1.0f, isLoadingOverlayVisible = false) }
         }
     }

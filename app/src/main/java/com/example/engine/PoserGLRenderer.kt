@@ -1,8 +1,6 @@
 package com.example.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.opengl.GLUtils
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -64,50 +62,6 @@ sealed interface PickHit {
 }
 
 private class GpuMesh(data: MeshData) {
-    val sourceWeights = data.boneWeights
-    private val ranges = data.materials
-    private val textures = mutableMapOf<ByteArray, Int>()
-    private var uvBuffer = 0
-    private var texturePixels = 0
-
-    private fun uploadTexture(bytes: ByteArray): Int {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        if (options.outWidth <= 0 || options.outHeight <= 0) return 0
-        // Bound total GPU memory for meshes with many material maps.
-        if (texturePixels >= 8 * 1024 * 1024) return 0
-        options.inJustDecodeBounds = false
-        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 2048) {
-            options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
-        }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return 0
-        texturePixels += bitmap.width * bitmap.height
-        val ids = IntArray(1)
-        GLES30.glGenTextures(1, ids, 0)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
-        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
-        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
-        bitmap.recycle()
-        return ids[0]
-    }
-
-    fun drawLit(color: RgbColor, colorLocation: Int, useTexture: Int) {
-        if (ranges.isEmpty()) return draw()
-        GLES30.glBindVertexArray(vao)
-        for ((i, range) in ranges.withIndex()) {
-            val end = ranges.getOrNull(i + 1)?.firstIndex ?: indexCount
-            val mat = range.material
-            val id = mat.image?.let { textures[it] } ?: 0
-            GLES30.glUniform3f(colorLocation, color.r * mat.color.x, color.g * mat.color.y, color.b * mat.color.z)
-            GLES30.glUniform1i(useTexture, if (id == 0) 0 else 1)
-            if (id != 0) GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, end - range.firstIndex, GLES30.GL_UNSIGNED_INT, range.firstIndex * 4)
-        }
-        GLES30.glUniform1i(useTexture, 0)
-        GLES30.glBindVertexArray(0)
-    }
-
     val vao: Int
     val vbo: Int
     val ibo: Int
@@ -158,21 +112,6 @@ private class GpuMesh(data: MeshData) {
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
-
-        data.uv?.let { uv ->
-            val ids = IntArray(1)
-            GLES30.glGenBuffers(1, ids, 0)
-            uvBuffer = ids[0]
-            val buffer = ByteBuffer.allocateDirect(uv.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            buffer.put(uv).position(0)
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, uvBuffer)
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, uv.size * 4, buffer, GLES30.GL_STATIC_DRAW)
-            GLES30.glEnableVertexAttribArray(4)
-            GLES30.glVertexAttribPointer(4, 2, GLES30.GL_FLOAT, false, 8, 0)
-            for (range in ranges) range.material.image?.let { bytes ->
-                textures.getOrPut(bytes) { uploadTexture(bytes) }
-            }
-        }
 
         val vertCount = data.vertices.size / 6
         val bIdx = data.boneIndices
@@ -227,8 +166,6 @@ private class GpuMesh(data: MeshData) {
     }
 
     fun release() {
-        if (uvBuffer != 0) GLES30.glDeleteBuffers(1, intArrayOf(uvBuffer), 0)
-        if (textures.isNotEmpty()) GLES30.glDeleteTextures(textures.size, textures.values.toIntArray(), 0)
         if (skinVbo != 0) {
             GLES30.glDeleteBuffers(3, intArrayOf(vbo, ibo, skinVbo), 0)
         } else {
@@ -263,6 +200,8 @@ class PoserGLRenderer(
     private var skyProgram = 0
     private var shadowProgram = 0
     private var skyVao = 0
+    private var startupPhase = 0
+    private var firstSceneFrameRendered = false
 
     // Real directional shadow map resources
     private var shadowFbo = 0
@@ -278,14 +217,6 @@ class PoserGLRenderer(
     private var uShadowMvpLoc = -1
     private var uShadowSkinnedLoc = -1
     private var uShadowBoneMatsLoc = -1
-
-    private val morphCache = HashMap<SegmentMorph, GpuMesh>()
-
-    private fun characterMesh(item: RenderItem): GpuMesh? = when {
-        item.hairStyle != null -> hairCache[item.hairStyle]
-        item.morph != null -> morphCache.getOrPut(item.morph) { GpuMesh(item.morph.mesh()) }
-        else -> meshCache[item.meshKey]
-    }
 
     private val meshCache = HashMap<RenderMeshKey, GpuMesh>()
     private val hairCache = HashMap<HairStyle, GpuMesh>()
@@ -304,7 +235,6 @@ class PoserGLRenderer(
     private var uNormalMatLoc = 0
     private var uLightSpaceMatLoc = -1
     private var uColorLoc = 0
-    private var useTextureLoc = 0
     private var uLightDirLoc = 0
     private var uCamPosLoc = 0
     private var uBrightnessLoc = 0
@@ -343,17 +273,46 @@ class PoserGLRenderer(
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        morphCache.clear()
-        customMeshCache.clear()
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glCullFace(GLES30.GL_BACK)
         GLES30.glLineWidth(2.0f)
 
-        mainProgram = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        // Reset all GPU handles/caches in case the EGL context was recreated.
+        meshCache.clear()
+        hairCache.clear()
+        customMeshCache.clear()
+        gridMesh = null
+        ringMeshes.fill(null)
+        arrowMeshes.fill(null)
+        mainProgram = 0
+        shadowProgram = 0
+        shadowFbo = 0
+        shadowTex = 0
+        shadowMapReady = false
+        skeletonLineVao = 0
+        skeletonLineVbo = 0
+        startupPhase = 0
+        firstSceneFrameRendered = false
+
+        // Keep onSurfaceCreated minimal so the first eglSwapBuffers completes well under
+        // Android's 1000ms SurfaceSyncGroup timeout. Heavy programs, shadow FBO, and meshes
+        // are initialized progressively across the next few frames and lazily on first use.
         skyProgram = buildProgram(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER)
+        uSkyHorizonLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyHorizon")
+        uSkyZenithLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyZenith")
+        uSkyGroundLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyGround")
+
+        val vaos = IntArray(1)
+        GLES30.glGenVertexArrays(1, vaos, 0)
+        skyVao = vaos[0]
+
+        onInitProgress(0.20f)
+    }
+
+    private fun initMainProgramsAndBuffers() {
+        mainProgram = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         shadowProgram = buildProgram(SHADOW_VERTEX_SHADER, SHADOW_FRAGMENT_SHADER)
-        onInitProgress(0.25f)
 
         uShadowMvpLoc = GLES30.glGetUniformLocation(shadowProgram, "uLightMVP")
         uShadowSkinnedLoc = GLES30.glGetUniformLocation(shadowProgram, "uSkinned")
@@ -363,7 +322,6 @@ class PoserGLRenderer(
         uModelLoc = GLES30.glGetUniformLocation(mainProgram, "uModel")
         uNormalMatLoc = GLES30.glGetUniformLocation(mainProgram, "uNormalMat")
         uLightSpaceMatLoc = GLES30.glGetUniformLocation(mainProgram, "uLightSpaceMat")
-        useTextureLoc = GLES30.glGetUniformLocation(mainProgram, "uUseTexture")
         uColorLoc = GLES30.glGetUniformLocation(mainProgram, "uColor")
         uLightDirLoc = GLES30.glGetUniformLocation(mainProgram, "uLightDir")
         uCamPosLoc = GLES30.glGetUniformLocation(mainProgram, "uCamPos")
@@ -386,63 +344,6 @@ class PoserGLRenderer(
         uExtraLightColorLoc = GLES30.glGetUniformLocation(mainProgram, "uExtraLightColor")
         uExtraLightParamsLoc = GLES30.glGetUniformLocation(mainProgram, "uExtraLightParams")
 
-        uSkyHorizonLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyHorizon")
-        uSkyZenithLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyZenith")
-        uSkyGroundLoc = GLES30.glGetUniformLocation(skyProgram, "uSkyGround")
-
-        customMeshCache.clear()
-        initShadowMap()
-
-        meshCache[RenderMeshKey.SPHERE] = GpuMesh(MeshGenerator.sphere(0.5f))
-        meshCache[RenderMeshKey.CUBE] = GpuMesh(MeshGenerator.box(1f, 1f, 1f))
-        meshCache[RenderMeshKey.CONE] = GpuMesh(MeshGenerator.cone())
-        meshCache[RenderMeshKey.CYLINDER] = GpuMesh(MeshGenerator.cylinder())
-        meshCache[RenderMeshKey.HEX] = GpuMesh(MeshGenerator.hexPrism())
-        meshCache[RenderMeshKey.PYRAMID] = GpuMesh(MeshGenerator.pyramid())
-        meshCache[RenderMeshKey.RECTANGLE] = GpuMesh(MeshGenerator.rectangle())
-        meshCache[RenderMeshKey.STAIRS] = GpuMesh(MeshGenerator.stairs())
-        meshCache[RenderMeshKey.TORUS] = GpuMesh(MeshGenerator.torus())
-        meshCache[RenderMeshKey.WALL] = GpuMesh(MeshGenerator.wall())
-        meshCache[RenderMeshKey.CHAIR] = GpuMesh(MeshGenerator.chair())
-        meshCache[RenderMeshKey.STOOL] = GpuMesh(MeshGenerator.stool())
-        meshCache[RenderMeshKey.TABLE] = GpuMesh(MeshGenerator.table())
-        meshCache[RenderMeshKey.SOFA] = GpuMesh(MeshGenerator.sofa())
-        meshCache[RenderMeshKey.LAMP] = GpuMesh(MeshGenerator.lamp())
-        meshCache[RenderMeshKey.PEDESTAL] = GpuMesh(MeshGenerator.pedestal())
-        meshCache[RenderMeshKey.HEAD] = GpuMesh(MeshGenerator.headSculpt())
-        meshCache[RenderMeshKey.PLANAR_HEAD] = GpuMesh(MeshGenerator.planarHead())
-        meshCache[RenderMeshKey.LIMB_CAPSULE] = GpuMesh(MeshGenerator.limbCapsule())
-        meshCache[RenderMeshKey.TORSO_WEDGE] = GpuMesh(MeshGenerator.torsoWedge())
-        meshCache[RenderMeshKey.SCULPTED_TORSO] = GpuMesh(MeshGenerator.sculptedTorso())
-        meshCache[RenderMeshKey.SCULPTED_PELVIS] = GpuMesh(MeshGenerator.sculptedPelvis())
-        meshCache[RenderMeshKey.SCULPTED_ABDOMEN] = GpuMesh(MeshGenerator.sculptedAbdomen())
-        meshCache[RenderMeshKey.SCULPTED_UPPER_ARM] = GpuMesh(MeshGenerator.sculptedUpperArm())
-        meshCache[RenderMeshKey.SCULPTED_FOREARM] = GpuMesh(MeshGenerator.sculptedForearm())
-        meshCache[RenderMeshKey.SCULPTED_THIGH] = GpuMesh(MeshGenerator.sculptedThigh())
-        meshCache[RenderMeshKey.SCULPTED_SHIN] = GpuMesh(MeshGenerator.sculptedShin())
-        meshCache[RenderMeshKey.SCULPTED_HAND] = GpuMesh(MeshGenerator.sculptedHand())
-        meshCache[RenderMeshKey.SCULPTED_FOOT] = GpuMesh(MeshGenerator.sculptedFoot())
-        meshCache[RenderMeshKey.SHADOW_DISC] = GpuMesh(MeshGenerator.shadowDisc(28))
-        meshCache[RenderMeshKey.FLOOR_PLANE] = GpuMesh(MeshGenerator.floorPlane(8f))
-        onInitProgress(0.55f)
-
-        HairStyle.entries.forEach { style ->
-            if (style != HairStyle.NAKED) {
-                hairCache[style] = GpuMesh(MeshGenerator.hairMesh(style))
-            }
-        }
-        onInitProgress(0.85f)
-
-        gridMesh = GpuMesh(MeshGenerator.gridLines(6))
-        for (axis in 0..2) {
-            ringMeshes[axis] = GpuMesh(MeshGenerator.gizmoRing(axis, 0.26f))
-            arrowMeshes[axis] = GpuMesh(MeshGenerator.gizmoArrow(axis, 0.38f))
-        }
-
-        val vaos = IntArray(1)
-        GLES30.glGenVertexArrays(1, vaos, 0)
-        skyVao = vaos[0]
-
         val skelVaos = IntArray(1)
         val skelVbos = IntArray(1)
         GLES30.glGenVertexArrays(1, skelVaos, 0)
@@ -457,8 +358,85 @@ class PoserGLRenderer(
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 6 * 4, 3 * 4)
         GLES30.glBindVertexArray(0)
+    }
 
-        onInitProgress(1.0f)
+    private fun initGizmoAndGridMeshes() {
+        gridMesh = GpuMesh(MeshGenerator.gridLines(6))
+        for (axis in 0..2) {
+            ringMeshes[axis] = GpuMesh(MeshGenerator.gizmoRing(axis, 0.26f))
+            arrowMeshes[axis] = GpuMesh(MeshGenerator.gizmoArrow(axis, 0.38f))
+        }
+    }
+
+    private fun getMesh(key: RenderMeshKey): GpuMesh {
+        return meshCache.getOrPut(key) {
+            val data = when (key) {
+                RenderMeshKey.SPHERE -> MeshGenerator.sphere(0.5f)
+                RenderMeshKey.CUBE -> MeshGenerator.box(1f, 1f, 1f)
+                RenderMeshKey.CONE -> MeshGenerator.cone()
+                RenderMeshKey.CYLINDER -> MeshGenerator.cylinder()
+                RenderMeshKey.HEX -> MeshGenerator.hexPrism()
+                RenderMeshKey.PYRAMID -> MeshGenerator.pyramid()
+                RenderMeshKey.RECTANGLE -> MeshGenerator.rectangle()
+                RenderMeshKey.STAIRS -> MeshGenerator.stairs()
+                RenderMeshKey.TORUS -> MeshGenerator.torus()
+                RenderMeshKey.WALL -> MeshGenerator.wall()
+                RenderMeshKey.CHAIR -> MeshGenerator.chair()
+                RenderMeshKey.STOOL -> MeshGenerator.stool()
+                RenderMeshKey.TABLE -> MeshGenerator.table()
+                RenderMeshKey.SOFA -> MeshGenerator.sofa()
+                RenderMeshKey.LAMP -> MeshGenerator.lamp()
+                RenderMeshKey.PEDESTAL -> MeshGenerator.pedestal()
+                RenderMeshKey.HEAD -> MeshGenerator.headSculpt()
+                RenderMeshKey.PLANAR_HEAD -> MeshGenerator.planarHead()
+                RenderMeshKey.LIMB_CAPSULE -> MeshGenerator.limbCapsule()
+                RenderMeshKey.TORSO_WEDGE -> MeshGenerator.torsoWedge()
+                RenderMeshKey.SCULPTED_TORSO -> MeshGenerator.sculptedTorso()
+                RenderMeshKey.SCULPTED_PELVIS -> MeshGenerator.sculptedPelvis()
+                RenderMeshKey.SCULPTED_ABDOMEN -> MeshGenerator.sculptedAbdomen()
+                RenderMeshKey.SCULPTED_UPPER_ARM -> MeshGenerator.sculptedUpperArm()
+                RenderMeshKey.SCULPTED_FOREARM -> MeshGenerator.sculptedForearm()
+                RenderMeshKey.SCULPTED_THIGH -> MeshGenerator.sculptedThigh()
+                RenderMeshKey.SCULPTED_SHIN -> MeshGenerator.sculptedShin()
+                RenderMeshKey.SCULPTED_HAND -> MeshGenerator.sculptedHand()
+                RenderMeshKey.SCULPTED_FOOT -> MeshGenerator.sculptedFoot()
+                RenderMeshKey.SHADOW_DISC -> MeshGenerator.shadowDisc(28)
+                RenderMeshKey.FLOOR_PLANE -> MeshGenerator.floorPlane(8f)
+            }
+            GpuMesh(data)
+        }
+    }
+
+    private fun getHairMesh(style: HairStyle): GpuMesh? {
+        if (style == HairStyle.NAKED) return null
+        return hairCache.getOrPut(style) {
+            GpuMesh(MeshGenerator.hairMesh(style))
+        }
+    }
+
+    private fun drawSkyBackdrop(state: StudioRenderSnapshot) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, viewWidth, viewHeight)
+
+        val tod = state.light.timeOfDay
+        if (state.showSky) {
+            GLES30.glClearColor(tod.horizonRgb.r, tod.horizonRgb.g, tod.horizonRgb.b, 1f)
+        } else {
+            GLES30.glClearColor(0.11f, 0.125f, 0.16f, 1f)
+        }
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+
+        if (state.showSky && skyProgram != 0) {
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+            GLES30.glUseProgram(skyProgram)
+            GLES30.glUniform3f(uSkyHorizonLoc, tod.horizonRgb.r, tod.horizonRgb.g, tod.horizonRgb.b)
+            GLES30.glUniform3f(uSkyZenithLoc, tod.zenithRgb.r, tod.zenithRgb.g, tod.zenithRgb.b)
+            GLES30.glUniform3f(uSkyGroundLoc, tod.groundRgb.r, tod.groundRgb.g, tod.groundRgb.b)
+            GLES30.glBindVertexArray(skyVao)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+            GLES30.glBindVertexArray(0)
+            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -469,14 +447,37 @@ class PoserGLRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         val state = snapshot
+
+        when (startupPhase) {
+            0 -> {
+                // Swap a fast sky frame immediately to satisfy SurfaceSyncGroup.
+                drawSkyBackdrop(state)
+                startupPhase = 1
+                onInitProgress(0.45f)
+                return
+            }
+            1 -> {
+                initMainProgramsAndBuffers()
+                drawSkyBackdrop(state)
+                startupPhase = 2
+                onInitProgress(0.75f)
+                return
+            }
+            2 -> {
+                initShadowMap()
+                initGizmoAndGridMeshes()
+                drawSkyBackdrop(state)
+                startupPhase = 3
+                onInitProgress(0.95f)
+                return
+            }
+        }
+        if (mainProgram == 0) return
+
         val lightDir = computeLightDirection(state.light)
 
         // Sync dynamically imported / prepared GLB/FBX GPU meshes before shadow pass
-        val staleIds = customMeshCache.keys.filter { id ->
-            val current = state.importedMeshes[id]?.meshData
-            val gpu = customMeshCache.getValue(id)
-            current == null || current.boneWeights !== gpu.sourceWeights
-        }
+        val staleIds = customMeshCache.keys.filter { it !in state.importedMeshes.keys }
         staleIds.forEach { id ->
             customMeshCache.remove(id)?.release()
         }
@@ -513,18 +514,6 @@ class PoserGLRenderer(
             }
         }
 
-        // Both passes share the same deformed vertices. Retire obsolete slider values promptly.
-        if (morphCache.isNotEmpty()) {
-            val active = mutableSetOf<SegmentMorph>()
-            for (pc in preparedChars) pc.built.renderItems.mapNotNullTo(active) { it.morph }
-            morphCache.entries.removeAll { (shape, mesh) ->
-                if (shape in active) false else {
-                    mesh.release()
-                    true
-                }
-            }
-        }
-
         // 1. Real Directional Shadow Map Depth Pass (characters, rigged imports, props)
         val useShadowMap = state.light.showShadows && shadowMapReady && shadowProgram != 0
         if (useShadowMap) {
@@ -532,28 +521,7 @@ class PoserGLRenderer(
         }
 
         // 2. Restore main viewport and draw sky backdrop
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, viewWidth, viewHeight)
-
-        val tod = state.light.timeOfDay
-        if (state.showSky) {
-            GLES30.glClearColor(tod.horizonRgb.r, tod.horizonRgb.g, tod.horizonRgb.b, 1f)
-        } else {
-            GLES30.glClearColor(0.11f, 0.125f, 0.16f, 1f)
-        }
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-
-        if (state.showSky) {
-            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-            GLES30.glUseProgram(skyProgram)
-            GLES30.glUniform3f(uSkyHorizonLoc, tod.horizonRgb.r, tod.horizonRgb.g, tod.horizonRgb.b)
-            GLES30.glUniform3f(uSkyZenithLoc, tod.zenithRgb.r, tod.zenithRgb.g, tod.zenithRgb.b)
-            GLES30.glUniform3f(uSkyGroundLoc, tod.groundRgb.r, tod.groundRgb.g, tod.groundRgb.b)
-            GLES30.glBindVertexArray(skyVao)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-            GLES30.glBindVertexArray(0)
-            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        }
+        drawSkyBackdrop(state)
 
         val camPos = computeCameraPosition(state.camera)
         val up = if (kotlin.math.abs(state.camera.elevationDeg) > 88f) {
@@ -696,7 +664,11 @@ class PoserGLRenderer(
             }
 
             for (item in built.renderItems) {
-                val mesh = characterMesh(item)
+                val mesh = if (item.hairStyle != null) {
+                    getHairMesh(item.hairStyle)
+                } else {
+                    getMesh(item.meshKey)
+                }
                 drawMeshLit(
                     mesh = mesh,
                     model = item.modelMatrix,
@@ -749,7 +721,7 @@ class PoserGLRenderer(
                     GpuMesh(asset.meshData).also { customMeshCache[meshId] = it }
                 }
             } else {
-                meshCache[propMeshKey(prop.type)]
+                getMesh(propMeshKey(prop.type))
             }
             val isSel = !state.previewMode && state.selectedEntityId == prop.id && state.selectedPart == SelectedPart.MODEL
             if (isCustom) GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -786,7 +758,7 @@ class PoserGLRenderer(
             } else {
                 lightColor
             }
-            drawMeshUnlit(meshCache[RenderMeshKey.SPHERE], lm, sunColor)
+            drawMeshUnlit(getMesh(RenderMeshKey.SPHERE), lm, sunColor)
             if (isLightSel) {
                 activeGizmoPos = lightPos
                 activeGizmoRotMat = Math3D.translate(Math3D.identity(), lightPos.x, lightPos.y, lightPos.z)
@@ -802,7 +774,7 @@ class PoserGLRenderer(
                     SceneLightType.SPOT -> 0.14f
                 }
                 em = Math3D.scale(em, sz, sz, sz)
-                drawMeshUnlit(meshCache[RenderMeshKey.SPHERE], em, extra.color)
+                drawMeshUnlit(getMesh(RenderMeshKey.SPHERE), em, extra.color)
             }
         }
 
@@ -835,6 +807,11 @@ class PoserGLRenderer(
             pendingCaptureCallback = null
             val bmp = readFramebufferBitmap(viewWidth, viewHeight)
             mainHandler.post { captureCb(bmp) }
+        }
+
+        if (!firstSceneFrameRendered) {
+            firstSceneFrameRendered = true
+            onInitProgress(1.0f)
         }
     }
 
@@ -984,7 +961,7 @@ class PoserGLRenderer(
                 GLES30.glEnable(GLES30.GL_CULL_FACE)
             } else {
                 for (item in pc.built.renderItems) {
-                    val mesh = characterMesh(item)
+                    val mesh = if (item.hairStyle != null) getHairMesh(item.hairStyle) else getMesh(item.meshKey)
                     drawMeshShadow(mesh, item.modelMatrix, null)
                 }
             }
@@ -1002,7 +979,7 @@ class PoserGLRenderer(
                     GpuMesh(asset.meshData).also { customMeshCache[meshId] = it }
                 }
             } else {
-                meshCache[propMeshKey(prop.type)]
+                getMesh(propMeshKey(prop.type))
             }
             if (isCustom) GLES30.glDisable(GLES30.GL_CULL_FACE)
             drawMeshShadow(mesh, m, null)
@@ -1031,7 +1008,7 @@ class PoserGLRenderer(
     }
 
     private fun drawShadowReceiverPlane(state: StudioRenderSnapshot) {
-        val floor = meshCache[RenderMeshKey.FLOOR_PLANE] ?: return
+        val floor = getMesh(RenderMeshKey.FLOOR_PLANE)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(false)
@@ -1064,7 +1041,7 @@ class PoserGLRenderer(
         lightDir: Vec3,
         includeDirectionalBlob: Boolean
     ) {
-        val disc = meshCache[RenderMeshKey.SHADOW_DISC] ?: return
+        val disc = getMesh(RenderMeshKey.SHADOW_DISC)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(false)
@@ -1156,7 +1133,7 @@ class PoserGLRenderer(
         GLES30.glLineWidth(5.0f)
 
         val distScale = (state.camera.distance / 3.8f).coerceIn(0.8f, 1.45f)
-        val sphereMesh = meshCache[RenderMeshKey.SPHERE]
+        val sphereMesh = getMesh(RenderMeshKey.SPHERE)
 
         for ((ch, built) in builtCharacters) {
             // 1. Draw connected skeleton bone lines
@@ -1277,7 +1254,7 @@ class PoserGLRenderer(
         } else {
             GLES30.glUniform1f(uSkinnedLoc, 0f)
         }
-        mesh.drawLit(color, uColorLoc, useTextureLoc)
+        mesh.draw()
     }
 
     private fun drawMeshUnlit(mesh: GpuMesh?, model: FloatArray, color: RgbColor, alpha: Float = 1.0f) {
@@ -1690,8 +1667,6 @@ class PoserGLRenderer(
         private const val VERTEX_SHADER = """#version 300 es
             layout(location = 0) in vec3 aPos;
             layout(location = 1) in vec3 aNormal;
-            layout(location = 4) in vec2 aUv;
-            out vec2 vUv;
             layout(location = 2) in vec4 aBoneIndices;
             layout(location = 3) in vec4 aBoneWeights;
             uniform mat4 uMVP;
@@ -1705,7 +1680,6 @@ class PoserGLRenderer(
             out vec4 vLightSpacePos;
             void main() {
                 vec4 localPos = vec4(aPos, 1.0);
-                vUv = aUv;
                 vec3 localNormal = aNormal;
                 if (uSkinned > 0.5) {
                     int i0 = clamp(int(aBoneIndices.x + 0.5), 0, 18);
@@ -1733,9 +1707,6 @@ class PoserGLRenderer(
             in vec3 vWorldPos;
             in vec4 vLightSpacePos;
             uniform vec3 uColor;
-            in vec2 vUv;
-            uniform sampler2D uDiffuse;
-            uniform bool uUseTexture;
             uniform vec3 uLightDir;
             uniform vec3 uCamPos;
             uniform float uBrightness;
@@ -1822,17 +1793,15 @@ class PoserGLRenderer(
                 float hemi = 0.5 + 0.5 * N.y;
                 vec3 giSky = vec3(0.75, 0.85, 0.98) * mix(vec3(1.0), uLightColor, 0.32);
                 vec3 giGround = vec3(0.28, 0.24, 0.22) * mix(vec3(1.0), uLightColor, 0.20);
-                vec3 albedo = uColor;
-                if (uUseTexture) albedo *= texture(uDiffuse, vUv).rgb;
-                vec3 F0env = mix(vec3(0.04), albedo, uMetallic);
+                vec3 F0env = mix(vec3(0.04), uColor, uMetallic);
                 float ndv = clamp(dot(N, V), 0.0, 1.0);
                 float oneMinusNdv = max(1.0 - ndv, 0.0001);
                 float fresnel3 = pow(oneMinusNdv, 3.0);
                 float reflPow = fresnel3 * (1.0 - uRoughness * 0.72);
                 vec3 envBounce = mix(giGround, giSky, hemi) * (0.22 + 0.65 * uGI);
-                vec3 ambient = albedo * (1.0 - uMetallic * 0.55) * envBounce + F0env * envBounce * reflPow * 0.9;
+                vec3 ambient = uColor * (1.0 - uMetallic * 0.55) * envBounce + F0env * envBounce * reflPow * 0.9;
 
-                vec3 sunLit = evalPbrLight(N, V, L, uLightColor * (1.22 * uBrightness), albedo, uRoughness, uMetallic);
+                vec3 sunLit = evalPbrLight(N, V, L, uLightColor * (1.22 * uBrightness), uColor, uRoughness, uMetallic);
                 vec3 lit = ambient + sunLit * (1.0 - shadow);
 
                 for (int i = 0; i < 4; i++) {
@@ -1857,7 +1826,7 @@ class PoserGLRenderer(
                             atten *= smoothstep(0.62, 0.88, spotCos);
                         }
                     }
-                    lit += evalPbrLight(N, V, eL, uExtraLightColor[i] * intensity * atten * 1.35, albedo, uRoughness, uMetallic);
+                    lit += evalPbrLight(N, V, eL, uExtraLightColor[i] * intensity * atten * 1.35, uColor, uRoughness, uMetallic);
                 }
 
                 vec3 rim = vec3(fresnel3 * (0.05 + 0.09 * uBrightness)) * mix(vec3(1.0), uLightColor, 0.5);

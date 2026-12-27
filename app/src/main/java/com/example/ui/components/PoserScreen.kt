@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,9 +44,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -70,6 +73,7 @@ import com.example.model.SideMenu
 import com.example.model.Vec3
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.StudioSurface
@@ -92,11 +96,39 @@ fun PoserScreen(
     var wasmState by remember { mutableStateOf(WasmRendererState()) }
     var activePropDrag by remember { mutableStateOf<PropDragSession?>(null) }
     var propsDrawerTopY by remember { mutableFloatStateOf(Float.MAX_VALUE) }
+    // Stage heavy child attachment after Frame 1 so VRI[MainActivity] finishes SurfaceSyncGroup well under 1000ms.
+    var mountStage by remember { mutableIntStateOf(0) }
     val isWasmMode = uiState.rendererMode == RendererMode.WASM_MESH
     val activeMorphChar = uiState.selectedCharacter ?: uiState.characters.firstOrNull()
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        mountStage = 1
+        withFrameNanos { }
+        mountStage = 2
         viewModel.loadPreparedModels(context)
+    }
+
+    val renderSnapshot = remember(
+        uiState.characters,
+        uiState.props,
+        uiState.light,
+        uiState.camera,
+        uiState.showGrid,
+        uiState.showSky,
+        uiState.showSportswear,
+        uiState.previewMode,
+        uiState.selectedEntityId,
+        uiState.selectedJoint,
+        uiState.selectedPart,
+        uiState.manipulatorMode,
+        uiState.activeGizmoAxis,
+        uiState.importedMeshes,
+        uiState.skeletonDragMode,
+        uiState.activeSkeletonJoint
+    ) {
+        uiState.toRenderSnapshot()
     }
 
     LaunchedEffect(
@@ -128,7 +160,7 @@ fun PoserScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(StudioBackground)) {
         if (isWasmMode) {
             // Full-bleed WebGL2 + WebAssembly Mesh Visual Renderer (magicpose-rebuild)
             WasmMeshRendererView(
@@ -159,10 +191,10 @@ fun PoserScreen(
                 onFallbackToNative = { viewModel.setRendererMode(RendererMode.NATIVE_GLES) },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            // Full-bleed OpenGL ES 3.0 3D Posing Viewport
+        } else if (mountStage >= 1) {
+            // Full-bleed OpenGL ES 3.0 3D Posing Viewport (deferred past Frame 1)
             PoserGLView(
-                renderSnapshot = uiState.toRenderSnapshot(),
+                renderSnapshot = renderSnapshot,
                 modifier = Modifier.fillMaxSize(),
                 projector = viewportProjector,
                 onInitProgress = viewModel::onEngineInitProgress,
@@ -179,9 +211,9 @@ fun PoserScreen(
             )
         }
 
-        // Top Floating Studio Toolbar (hidden in Preview Mode)
+        // Top Floating Studio Toolbar (hidden in Preview Mode and deferred past initial frames)
         AnimatedVisibility(
-            visible = !uiState.previewMode,
+            visible = mountStage >= 2 && !uiState.previewMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -755,7 +787,7 @@ fun PoserScreen(
 
         // Bottom Context / Preview Pill
         val statusText = buildStatusLabel(uiState, strings)
-        val showStatusPill = uiState.previewMode || (statusText != null && uiState.sideMenu != SideMenu.PROPS_MENU)
+        val showStatusPill = mountStage >= 2 && (uiState.previewMode || (statusText != null && uiState.sideMenu != SideMenu.PROPS_MENU))
         if (showStatusPill) {
             Surface(
                 color = StudioSurface,

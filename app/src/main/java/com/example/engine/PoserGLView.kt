@@ -43,6 +43,7 @@ fun PoserGLView(
     val glView = remember {
         GLSurfaceView(context).apply {
             setEGLContextClientVersion(3)
+            preserveEGLContextOnPause = true
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
@@ -59,17 +60,31 @@ fun PoserGLView(
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(glView, lifecycleOwner) {
+        var isPaused = false
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> glView.onResume()
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> glView.onPause()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    if (isPaused) {
+                        isPaused = false
+                        glView.onResume()
+                    }
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    if (!isPaused) {
+                        isPaused = true
+                        glView.onPause()
+                    }
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            glView.onPause()
+            if (!isPaused) {
+                isPaused = true
+                glView.onPause()
+            }
         }
     }
 
