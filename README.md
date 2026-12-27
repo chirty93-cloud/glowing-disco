@@ -20,7 +20,7 @@ The APK bundles the matching loader, WebAssembly module and mesh archive from [m
 
 After building, run `python3 scripts/check_mesh_viewer.py app/build/outputs/apk/debug/app-debug.apk` with Python 3.11 or later to verify the packaged assets. For a WebGL smoke test, run `node scripts/smoke_mesh_viewer.cjs` with Playwright and its Chromium browser installed. Set `CHROMIUM_PATH` to use an existing Chromium executable. The test covers worker and direct loading, a truncated archive, reload, zero-height WebView layouts, character selection, morph locking, edits after idle, lighting, the grid and WebGL context loss.
 
-To test a built APK on Android 15, open **Actions → Android Mesh View → Run workflow** and enter the numeric run ID from the URL of a successful **Android CI** build. The emulator test installs that build’s debug APK, moves sliders and compares the rendered viewport before and after each edit. The **mesh-evidence** artifact includes screenshots and logs.
+To test a built APK on Android 15, open **Actions → Android Mesh View → Run workflow**, select **mesh**, and enter the numeric run ID from the URL of a successful **Android CI** build. The emulator test installs that build’s debug APK, moves sliders and compares the rendered viewport before and after each edit. The **mesh-evidence** artifact includes screenshots and logs.
 
 ## Body morphs
 
@@ -44,13 +44,13 @@ Use **Import → Choose files** or drop files into the viewport. For a model wit
 | USD, USDA, USDC, USDZ, STL, 3MF | Use for static geometry. The USD reader loads explicit mesh points and polygon indices in the first layer. It does not evaluate scene transforms, animation, subdivision, or references to other layers. STL and 3MF import triangle geometry, including 3MF build instances. |
 | Scene or standalone pose JSON | Select a JSON file on its own. A scene opens in a new project slot. Drop a pose onto the pose library or viewport to add it to saved poses. |
 
-Models arrive as props. **Map Bones** shows the current source assignments for the humanoid joints. Select a row to reassign it or choose **—** to clear it. Unmapped joints use estimated positions. The mapping is shared by instances of that model and persists on the device.
+Importing or placing a model switches the viewport to **Native 3D**. Models arrive as props. **Map Bones** shows the current source assignments for the humanoid joints. Select a row to reassign it or choose **—** to clear it. Unmapped joints use estimated positions. The mapping is shared by instances of that model and persists on the device.
 
 Material support includes OBJ diffuse color and `map_Kd`, glTF base color and base-color texture with `TEXCOORD_0`, and the first external FBX texture with polygon UVs. Remote resources are never fetched. Select all companion files locally.
 
 ### JSON interchange
 
-Under **Import → Export JSON**, choose the scene or the selected character’s pose. A scene references imported model IDs in the local library. JSON does not embed those model files. PNG export remains available separately.
+Under **Import → Export JSON**, choose the scene or the selected character’s pose. Scene JSON stores the IDs of imported models. Keep the model files in the local library so the scene can reopen them. Use **Scenes → Export PNG** to save an image of the viewport to the gallery.
 
 The JSON reader accepts this app’s scene and pose exports. For Atelier Pose JSON, the supported subset uses a `scene` object or top-level `characters` or `figures` array with compatible fields. Standalone poses use `joints`, `jointRotations`, or `bones`, optionally inside `pose`. Use three XYZ Euler angles in degrees per joint. For example, save the following as `turn.json` and import it into the pose library.
 
@@ -63,3 +63,9 @@ The JSON reader accepts this app’s scene and pose exports. For Atelier Pose JS
 ```
 
 Compatibility with other Atelier Pose schemas has not been verified.
+
+### Checking imports on Android
+
+In **Actions → Android Mesh View → Run workflow**, select **imports** and enter the run ID of an **Android CI** build with both the app and instrumentation APKs. They must come from the same run because Android checks their signatures.
+
+The Android 15 emulator loads a textured OBJ box, an ASCII FBX, a glTF with companion files, and a GLB with an embedded texture. It checks the rendered colors, reassigns a bone, poses the rig, exports a gallery PNG, and reopens the scene and pose JSON. The **import-evidence** artifact contains screenshots, exported files, and test logs.

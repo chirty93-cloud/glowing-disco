@@ -55,7 +55,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Build Android application
-        run: ./gradlew build
+        run: ./gradlew build assembleDebugAndroidTest
 
       - name: Verify packaged Mesh View assets
         run: python3 scripts/check_mesh_viewer.py app/build/outputs/apk/{debug,release}/*.apk
@@ -65,4 +65,11 @@ jobs:
         with:
           name: android-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload matching instrumentation APK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-test-apk
+          path: app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error

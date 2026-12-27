@@ -223,7 +223,7 @@ class PoserViewModel : ViewModel() {
                                 ch.copy(
                                     customMeshId = autoMainAsset.id,
                                     customName = autoMainAsset.name,
-                                    bodyColor = RgbColor(0.84f, 0.87f, 0.92f)
+                                    bodyColor = autoMainAsset.characterTint
                                 )
                             } else ch
                         }
@@ -569,12 +569,13 @@ class PoserViewModel : ViewModel() {
                                 id = "prop_${UUID.randomUUID()}",
                                 type = PropType.CUSTOM_MODEL,
                                 position = Vec3((cur.props.size + i) % 5 * .55f - .6f, asset.restingY, .45f),
-                                color = if (asset.meshData.materials.isEmpty()) PropType.CUSTOM_MODEL.defaultColor
-                                    else RgbColor(1f, 1f, 1f),
+                                color = asset.propTint,
                                 customMeshId = asset.id, customName = asset.name
                             )
                         }
                         cur.copy(
+                            // Mesh View only supports its built-in models.
+                            rendererMode = RendererMode.NATIVE_GLES,
                             importedMeshes = cur.importedMeshes + assets.associateBy { it.id },
                             props = cur.props + props, selectedEntityId = props.last().id,
                             selectedJoint = null, selectedPart = SelectedPart.MODEL,
@@ -635,9 +636,19 @@ class PoserViewModel : ViewModel() {
             val updated = withContext(Dispatchers.Default) { asset.remap(mapping) }
             if (_uiState.value.importedMeshes[id] !== asset) return@launch
             appContextRef?.let { SceneRepository.saveBoneMap(it, updated) }
-            _uiState.update { it.copy(importedMeshes = it.importedMeshes + (id to updated)) }
+            _uiState.update { it.copy(
+                rendererMode = RendererMode.NATIVE_GLES,
+                importedMeshes = it.importedMeshes + (id to updated)
+            ) }
         }
     }
+
+    // A colored default would tint both the imported base color and its texture.
+    private val ImportedMeshAsset.characterTint: RgbColor
+        get() = if (meshData.materials.isEmpty()) RgbColor(0.84f, 0.87f, 0.92f) else RgbColor(1f, 1f, 1f)
+
+    private val ImportedMeshAsset.propTint: RgbColor
+        get() = if (meshData.materials.isEmpty()) PropType.CUSTOM_MODEL.defaultColor else RgbColor(1f, 1f, 1f)
 
     fun addImportedProp(meshId: String) {
         endHistoryBatch()
@@ -649,11 +660,12 @@ class PoserViewModel : ViewModel() {
                 id = "prop_${UUID.randomUUID().toString().take(8)}",
                 type = PropType.CUSTOM_MODEL,
                 position = Vec3(offset, asset.restingY, 0.45f),
-                color = PropType.CUSTOM_MODEL.defaultColor,
+                color = asset.propTint,
                 customMeshId = asset.id,
                 customName = asset.name
             )
             cur.copy(
+                rendererMode = RendererMode.NATIVE_GLES,
                 props = cur.props + newProp,
                 selectedEntityId = newProp.id,
                 selectedJoint = null,
@@ -705,7 +717,7 @@ class PoserViewModel : ViewModel() {
                         ch.copy(
                             customMeshId = asset.id,
                             customName = asset.name,
-                            bodyColor = RgbColor(0.84f, 0.87f, 0.92f),
+                            bodyColor = asset.characterTint,
                             pelvisOffsetY = 0f,
                             jointRotations = emptyMap()
                         )
@@ -715,7 +727,7 @@ class PoserViewModel : ViewModel() {
                 listOf(
                     CharacterEntity(
                         id = "char_${UUID.randomUUID().toString().take(8)}",
-                        bodyColor = RgbColor(0.84f, 0.87f, 0.92f),
+                        bodyColor = asset.characterTint,
                         customMeshId = asset.id,
                         customName = asset.name
                     )
@@ -723,6 +735,7 @@ class PoserViewModel : ViewModel() {
             }
             val newSelectedId = targetChar?.id ?: updatedChars.first().id
             cur.copy(
+                rendererMode = RendererMode.NATIVE_GLES,
                 characters = updatedChars,
                 selectedEntityId = newSelectedId,
                 selectedJoint = JointId.PELVIS,
@@ -752,6 +765,7 @@ class PoserViewModel : ViewModel() {
                 customName = asset.name
             )
             cur.copy(
+                rendererMode = RendererMode.NATIVE_GLES,
                 props = cur.props.filterNot { it.id == propId },
                 characters = cur.characters + newChar,
                 selectedEntityId = newChar.id,
@@ -774,11 +788,12 @@ class PoserViewModel : ViewModel() {
             val newChar = CharacterEntity(
                 id = "char_${UUID.randomUUID().toString().take(8)}",
                 position = Vec3(offset, 0f, 0f),
-                bodyColor = RgbColor(0.84f, 0.87f, 0.92f),
+                bodyColor = asset.characterTint,
                 customMeshId = asset.id,
                 customName = asset.name
             )
             cur.copy(
+                rendererMode = RendererMode.NATIVE_GLES,
                 characters = cur.characters + newChar,
                 selectedEntityId = newChar.id,
                 selectedJoint = JointId.PELVIS,
@@ -1976,6 +1991,7 @@ class PoserViewModel : ViewModel() {
             val firstChar = data.characters.firstOrNull()
             val firstProp = data.props.firstOrNull()
             cur.copy(
+                rendererMode = RendererMode.NATIVE_GLES,
                 characters = data.characters,
                 props = data.props,
                 light = data.light,

@@ -14,6 +14,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -125,6 +126,7 @@ androidComponents {
 }
 
 dependencies {
+    androidTestImplementation(libs.androidx.test.runner)
     implementation(libs.lz4)
     testImplementation(libs.junit)
     testImplementation(libs.json)

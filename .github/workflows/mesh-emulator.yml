@@ -2,6 +2,11 @@ name: Android Mesh View
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: Test suite
+        type: choice
+        options: [mesh, imports]
+        default: mesh
       run_id:
         description: Android CI run ID containing the debug APK
         type: string
@@ -22,6 +27,14 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run_id }}
           name: android-debug-apk
+          path: apk
+
+      - uses: actions/download-artifact@v8.0.2
+        if: inputs.suite == 'imports'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: android-test-apk
           path: apk
 
       - name: Set up Android emulator
@@ -70,16 +83,22 @@ jobs:
           adb install -r apk/app-debug.apk
           echo "::notice::Installed APK on Android $(adb shell getprop ro.build.version.release)"
 
-      - name: Verify the rendered mesh and morph controls
+      - name: Run Android checks
+        env:
+          SUITE: ${{ inputs.suite }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           trap 'timeout 6 adb emu kill || true' EXIT
-          python3 scripts/test_mesh_android.py
+          if [[ "$SUITE" == "imports" ]]; then
+            bash scripts/run_import_test.sh
+          else
+            python3 scripts/test_mesh_android.py
+          fi
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: mesh-evidence
+          name: ${{ inputs.suite == 'imports' && 'import-evidence' || 'mesh-evidence' }}
           path: evidence
           retention-days: 7
           if-no-files-found: ignore

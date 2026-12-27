@@ -1,6 +1,8 @@
 package com.example.engine
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.opengl.GLUtils
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -61,12 +63,62 @@ sealed interface PickHit {
     data object Nothing : PickHit
 }
 
-private class GpuMesh(data: MeshData) {
+private class GpuMesh(val data: MeshData) {
+    private val ranges = data.materials
+    private val textures = mutableMapOf<ByteArray, Int>()
+    private var uvBuffer = 0
+    private var texturePixels = 0
+
+    private fun uploadTexture(bytes: ByteArray): Int {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) return 0
+        // Bound total GPU memory for meshes with many material maps.
+        val remaining = 8 * 1024 * 1024 - texturePixels
+        if (remaining <= 0) return 0
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 1
+        while (true) {
+            val width = (options.outWidth - 1) / options.inSampleSize + 1
+            val height = (options.outHeight - 1) / options.inSampleSize + 1
+            if (maxOf(width, height) <= 2048 && width.toLong() * height <= remaining) break
+            if (options.inSampleSize > Int.MAX_VALUE / 2) return 0
+            options.inSampleSize *= 2
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return 0
+        texturePixels += bitmap.width * bitmap.height
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        bitmap.recycle()
+        return ids[0]
+    }
+
+    fun drawLit(color: RgbColor, colorLocation: Int, useTexture: Int) {
+        if (ranges.isEmpty()) return draw()
+        GLES30.glBindVertexArray(vao)
+        for ((i, range) in ranges.withIndex()) {
+            val end = ranges.getOrNull(i + 1)?.firstIndex ?: indexCount
+            val mat = range.material
+            val id = mat.image?.let { textures[it] } ?: 0
+            GLES30.glUniform3f(colorLocation, color.r * mat.color.x, color.g * mat.color.y, color.b * mat.color.z)
+            GLES30.glUniform1i(useTexture, if (id == 0) 0 else 1)
+            if (id != 0) GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, end - range.firstIndex, indexType, range.firstIndex * indexBytes)
+        }
+        GLES30.glUniform1i(useTexture, 0)
+        GLES30.glBindVertexArray(0)
+    }
+
     val vao: Int
     val vbo: Int
     val ibo: Int
     val skinVbo: Int
-    private val useIntIndices: Boolean = data.intIndices != null
+    private val indexType = if (data.intIndices != null) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
+    private val indexBytes = if (data.intIndices != null) Int.SIZE_BYTES else Short.SIZE_BYTES
     val indexCount: Int = data.intIndices?.size ?: data.indices.size
     val isLines: Boolean = data.isLines
 
@@ -112,6 +164,21 @@ private class GpuMesh(data: MeshData) {
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
+
+        data.uv?.let { uv ->
+            val ids = IntArray(1)
+            GLES30.glGenBuffers(1, ids, 0)
+            uvBuffer = ids[0]
+            val buffer = ByteBuffer.allocateDirect(uv.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(uv).position(0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, uvBuffer)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, uv.size * 4, buffer, GLES30.GL_STATIC_DRAW)
+            GLES30.glEnableVertexAttribArray(4)
+            GLES30.glVertexAttribPointer(4, 2, GLES30.GL_FLOAT, false, 8, 0)
+            for (range in ranges) range.material.image?.let { bytes ->
+                textures.getOrPut(bytes) { uploadTexture(bytes) }
+            }
+        }
 
         val vertCount = data.vertices.size / 6
         val bIdx = data.boneIndices
@@ -160,12 +227,13 @@ private class GpuMesh(data: MeshData) {
     fun draw() {
         GLES30.glBindVertexArray(vao)
         val mode = if (isLines) GLES30.GL_LINES else GLES30.GL_TRIANGLES
-        val idxType = if (useIntIndices) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
-        GLES30.glDrawElements(mode, indexCount, idxType, 0)
+        GLES30.glDrawElements(mode, indexCount, indexType, 0)
         GLES30.glBindVertexArray(0)
     }
 
     fun release() {
+        if (uvBuffer != 0) GLES30.glDeleteBuffers(1, intArrayOf(uvBuffer), 0)
+        if (textures.isNotEmpty()) GLES30.glDeleteTextures(textures.size, textures.values.toIntArray(), 0)
         if (skinVbo != 0) {
             GLES30.glDeleteBuffers(3, intArrayOf(vbo, ibo, skinVbo), 0)
         } else {
@@ -218,6 +286,14 @@ class PoserGLRenderer(
     private var uShadowSkinnedLoc = -1
     private var uShadowBoneMatsLoc = -1
 
+    private val morphCache = HashMap<SegmentMorph, GpuMesh>()
+
+    private fun characterMesh(item: RenderItem): GpuMesh? = when {
+        item.hairStyle != null -> getHairMesh(item.hairStyle)
+        item.morph != null -> morphCache.getOrPut(item.morph) { GpuMesh(item.morph.mesh()) }
+        else -> getMesh(item.meshKey)
+    }
+
     private val meshCache = HashMap<RenderMeshKey, GpuMesh>()
     private val hairCache = HashMap<HairStyle, GpuMesh>()
     private val customMeshCache = HashMap<String, GpuMesh>()
@@ -235,6 +311,7 @@ class PoserGLRenderer(
     private var uNormalMatLoc = 0
     private var uLightSpaceMatLoc = -1
     private var uColorLoc = 0
+    private var useTextureLoc = -1
     private var uLightDirLoc = 0
     private var uCamPosLoc = 0
     private var uBrightnessLoc = 0
@@ -279,6 +356,7 @@ class PoserGLRenderer(
         GLES30.glLineWidth(2.0f)
 
         // Reset all GPU handles/caches in case the EGL context was recreated.
+        morphCache.clear()
         meshCache.clear()
         hairCache.clear()
         customMeshCache.clear()
@@ -322,6 +400,7 @@ class PoserGLRenderer(
         uModelLoc = GLES30.glGetUniformLocation(mainProgram, "uModel")
         uNormalMatLoc = GLES30.glGetUniformLocation(mainProgram, "uNormalMat")
         uLightSpaceMatLoc = GLES30.glGetUniformLocation(mainProgram, "uLightSpaceMat")
+        useTextureLoc = GLES30.glGetUniformLocation(mainProgram, "uUseTexture")
         uColorLoc = GLES30.glGetUniformLocation(mainProgram, "uColor")
         uLightDirLoc = GLES30.glGetUniformLocation(mainProgram, "uLightDir")
         uCamPosLoc = GLES30.glGetUniformLocation(mainProgram, "uCamPos")
@@ -476,10 +555,16 @@ class PoserGLRenderer(
 
         val lightDir = computeLightDirection(state.light)
 
-        // Sync dynamically imported / prepared GLB/FBX GPU meshes before shadow pass
-        val staleIds = customMeshCache.keys.filter { it !in state.importedMeshes.keys }
-        staleIds.forEach { id ->
-            customMeshCache.remove(id)?.release()
+        // A library entry can outlive its last scene instance. Remapping a skeleton
+        // also replaces the skin buffers without changing the model ID.
+        if (customMeshCache.isNotEmpty()) {
+            val active = state.characters.mapNotNullTo(mutableSetOf()) { it.customMeshId }
+            state.props.mapNotNullTo(active) { it.customMeshId }
+            customMeshCache.entries.removeAll { (id, gpu) ->
+                val stale = id !in active || state.importedMeshes[id]?.meshData !== gpu.data
+                if (stale) gpu.release()
+                stale
+            }
         }
 
         // Build all character scenes once per frame and reuse across shadow & main passes
@@ -511,6 +596,18 @@ class PoserGLRenderer(
                 )
                 builtCharacters.add(ch to built)
                 preparedChars.add(PreparedCharacter(ch, built, null, null, null))
+            }
+        }
+
+        // Both passes share the same deformed vertices. Retire obsolete slider values promptly.
+        if (morphCache.isNotEmpty()) {
+            val active = mutableSetOf<SegmentMorph>()
+            for (pc in preparedChars) pc.built.renderItems.mapNotNullTo(active) { it.morph }
+            morphCache.entries.removeAll { (shape, mesh) ->
+                if (shape in active) false else {
+                    mesh.release()
+                    true
+                }
             }
         }
 
@@ -664,11 +761,7 @@ class PoserGLRenderer(
             }
 
             for (item in built.renderItems) {
-                val mesh = if (item.hairStyle != null) {
-                    getHairMesh(item.hairStyle)
-                } else {
-                    getMesh(item.meshKey)
-                }
+                val mesh = characterMesh(item)
                 drawMeshLit(
                     mesh = mesh,
                     model = item.modelMatrix,
@@ -961,7 +1054,7 @@ class PoserGLRenderer(
                 GLES30.glEnable(GLES30.GL_CULL_FACE)
             } else {
                 for (item in pc.built.renderItems) {
-                    val mesh = if (item.hairStyle != null) getHairMesh(item.hairStyle) else getMesh(item.meshKey)
+                    val mesh = characterMesh(item)
                     drawMeshShadow(mesh, item.modelMatrix, null)
                 }
             }
@@ -1254,7 +1347,7 @@ class PoserGLRenderer(
         } else {
             GLES30.glUniform1f(uSkinnedLoc, 0f)
         }
-        mesh.draw()
+        mesh.drawLit(color, uColorLoc, useTextureLoc)
     }
 
     private fun drawMeshUnlit(mesh: GpuMesh?, model: FloatArray, color: RgbColor, alpha: Float = 1.0f) {
@@ -1667,6 +1760,8 @@ class PoserGLRenderer(
         private const val VERTEX_SHADER = """#version 300 es
             layout(location = 0) in vec3 aPos;
             layout(location = 1) in vec3 aNormal;
+            layout(location = 4) in vec2 aUv;
+            out vec2 vUv;
             layout(location = 2) in vec4 aBoneIndices;
             layout(location = 3) in vec4 aBoneWeights;
             uniform mat4 uMVP;
@@ -1680,6 +1775,7 @@ class PoserGLRenderer(
             out vec4 vLightSpacePos;
             void main() {
                 vec4 localPos = vec4(aPos, 1.0);
+                vUv = aUv;
                 vec3 localNormal = aNormal;
                 if (uSkinned > 0.5) {
                     int i0 = clamp(int(aBoneIndices.x + 0.5), 0, 18);
@@ -1707,6 +1803,9 @@ class PoserGLRenderer(
             in vec3 vWorldPos;
             in vec4 vLightSpacePos;
             uniform vec3 uColor;
+            in vec2 vUv;
+            uniform sampler2D uDiffuse;
+            uniform bool uUseTexture;
             uniform vec3 uLightDir;
             uniform vec3 uCamPos;
             uniform float uBrightness;
@@ -1793,15 +1892,17 @@ class PoserGLRenderer(
                 float hemi = 0.5 + 0.5 * N.y;
                 vec3 giSky = vec3(0.75, 0.85, 0.98) * mix(vec3(1.0), uLightColor, 0.32);
                 vec3 giGround = vec3(0.28, 0.24, 0.22) * mix(vec3(1.0), uLightColor, 0.20);
-                vec3 F0env = mix(vec3(0.04), uColor, uMetallic);
+                vec3 albedo = uColor;
+                if (uUseTexture) albedo *= texture(uDiffuse, vUv).rgb;
+                vec3 F0env = mix(vec3(0.04), albedo, uMetallic);
                 float ndv = clamp(dot(N, V), 0.0, 1.0);
                 float oneMinusNdv = max(1.0 - ndv, 0.0001);
                 float fresnel3 = pow(oneMinusNdv, 3.0);
                 float reflPow = fresnel3 * (1.0 - uRoughness * 0.72);
                 vec3 envBounce = mix(giGround, giSky, hemi) * (0.22 + 0.65 * uGI);
-                vec3 ambient = uColor * (1.0 - uMetallic * 0.55) * envBounce + F0env * envBounce * reflPow * 0.9;
+                vec3 ambient = albedo * (1.0 - uMetallic * 0.55) * envBounce + F0env * envBounce * reflPow * 0.9;
 
-                vec3 sunLit = evalPbrLight(N, V, L, uLightColor * (1.22 * uBrightness), uColor, uRoughness, uMetallic);
+                vec3 sunLit = evalPbrLight(N, V, L, uLightColor * (1.22 * uBrightness), albedo, uRoughness, uMetallic);
                 vec3 lit = ambient + sunLit * (1.0 - shadow);
 
                 for (int i = 0; i < 4; i++) {
@@ -1826,7 +1927,7 @@ class PoserGLRenderer(
                             atten *= smoothstep(0.62, 0.88, spotCos);
                         }
                     }
-                    lit += evalPbrLight(N, V, eL, uExtraLightColor[i] * intensity * atten * 1.35, uColor, uRoughness, uMetallic);
+                    lit += evalPbrLight(N, V, eL, uExtraLightColor[i] * intensity * atten * 1.35, albedo, uRoughness, uMetallic);
                 }
 
                 vec3 rim = vec3(fresnel3 * (0.05 + 0.09 * uBrightness)) * mix(vec3(1.0), uLightColor, 0.5);
