@@ -499,45 +499,11 @@ fun PoserScreen(
                                     onSelectMeshStyle = viewModel::setBodyMeshStyle,
                                     onProportionsChange = viewModel::setBodyProportions,
                                     onEditBodyPart = viewModel::editBodyPart,
-                                    onBodyMorphsChange = { morphs ->
-                                        viewModel.setBodyMorphs(morphs)
-                                        if (isWasmMode && activeMorphChar != null) {
-                                            val updated = com.example.model.BodyPartMorphs.fromEffective(
-                                                morphs,
-                                                activeMorphChar.bodyPartMorphs
-                                            )
-                                            wasmController.setBodyPartMorphValues(updated, activeMorphChar.type.wasmModelId)
-                                        }
-                                    },
-                                    onBodyPartMorphsChange = { partMorphs ->
-                                        viewModel.setBodyPartMorphs(partMorphs)
-                                        if (isWasmMode && activeMorphChar != null) {
-                                            val updated = com.example.model.BodyPartMorphs.fromEffective(
-                                                activeMorphChar.bodyMorphs,
-                                                partMorphs
-                                            )
-                                            wasmController.setBodyPartMorphValues(updated, activeMorphChar.type.wasmModelId)
-                                        }
-                                    },
-                                    onResetBodyPartMorphs = {
-                                        viewModel.resetBodyPartMorphs()
-                                        if (isWasmMode && activeMorphChar != null) {
-                                            val updated = com.example.model.BodyPartMorphs.fromEffective(
-                                                activeMorphChar.bodyMorphs,
-                                                com.example.model.BodyPartMorphs()
-                                            )
-                                            wasmController.setBodyPartMorphValues(updated, activeMorphChar.type.wasmModelId)
-                                        }
-                                    },
-                                    onResetBodyShape = {
-                                        viewModel.resetBodyShape()
-                                        if (isWasmMode && activeMorphChar != null) {
-                                            wasmController.setBodyPartMorphValues(
-                                                FloatArray(9),
-                                                activeMorphChar.type.wasmModelId
-                                            )
-                                        }
-                                    },
+                                    // The effect above syncs only edits accepted by the view model.
+                                    onBodyMorphsChange = viewModel::setBodyMorphs,
+                                    onBodyPartMorphsChange = viewModel::setBodyPartMorphs,
+                                    onResetBodyPartMorphs = viewModel::resetBodyPartMorphs,
+                                    onResetBodyShape = viewModel::resetBodyShape,
                                     onBeginHistory = viewModel::beginHistoryBatch,
                                     onEndHistory = viewModel::endHistoryBatch,
                                     isWasmRenderer = isWasmMode,

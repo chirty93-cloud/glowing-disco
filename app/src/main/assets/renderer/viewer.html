@@ -9,8 +9,6 @@
     html, body {
       margin: 0;
       padding: 0;
-      width: 100%;
-      height: 100%;
       overflow: hidden;
       background: #141720;
       touch-action: none;
@@ -19,10 +17,11 @@
     }
     #canvas {
       display: block;
-      width: 100%;
-      height: 100%;
+      width: 100vw;
+      height: 100vh;
       border: 0;
       outline: none;
+      transform: translateZ(0);
       touch-action: none;
     }
   </style>
@@ -79,9 +78,44 @@
       window.addEventListener('error', function (event) { rendererError(event.error || event.message); });
       window.addEventListener('unhandledrejection', function (event) { rendererError(event.reason); });
 
+      // Emscripten divides pointer coordinates by the CSS bounds. WebView
+      // can report a zero-height layout during startup or a rotation.
+      function hasLayout() {
+        var rect = canvasElement.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      }
+      ['mousemove', 'mousedown', 'mouseup'].forEach(function (type) {
+        canvasElement.addEventListener(type, function (event) {
+          if (!hasLayout()) event.stopImmediatePropagation();
+        }, true);
+      });
+
+      // A software GL implementation shares CPU time with Android's UI.
+      // Avoid queuing identical frames once input and camera motion settle.
+      var pendingFrame = null;
+      var needsFrame = true;
+      var activeUntil = 0;
+      function requestRender() {
+        needsFrame = true;
+        activeUntil = performance.now() + 500;
+      }
+      ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'wheel',
+       'keydown', 'keyup', 'visibilitychange', 'focus'].forEach(function (type) {
+        window.addEventListener(type, requestRender, true);
+      });
+
       function sizeCanvas() {
+        requestRender();
         var w = Math.max(1, Math.floor(window.innerWidth));
         var h = Math.max(1, Math.floor(window.innerHeight));
+        // The runtime clears inline dimensions during context creation.
+        // Match the CSS viewport even when WebView has no intrinsic body height.
+        // WebView can also resolve viewport units to zero on the clipping
+        // ancestors even after innerHeight has a valid measurement.
+        [document.documentElement, document.body, canvasElement].forEach(function (element) {
+          element.style.width = w + 'px';
+          element.style.height = h + 'px';
+        });
         if (canvasElement.width !== w || canvasElement.height !== h) {
           canvasElement.width = w;
           canvasElement.height = h;
@@ -119,7 +153,7 @@
             }, attrs || {}, {
               alpha: false,
               antialias: false,
-              preserveDrawingBuffer: false
+              preserveDrawingBuffer: true
             });
             primaryGl = origGetContext('webgl2', mergedAttrs);
             if (!primaryGl) {
@@ -175,6 +209,7 @@
         var followTarget = (name === 'ApplyBodyPose' || name === 'SetObjectPos' || name === 'SetScale')
           && (typeof window.isSelectedMorphTarget === 'function' && window.isSelectedMorphTarget())
           && api.GetSelectedPart() === 5;
+        requestRender();
         api[name].apply(api, args || []);
         if (placement) {
           var pos = readVec3(api, 'GetObjectPos');
@@ -278,6 +313,25 @@
       }
 
       window.Module = {
+        preMainLoop: function () {
+          if (failed || document.hidden) return false;
+          if (!needsFrame && performance.now() > activeUntil) return false;
+          // Limit the queue to one frame so slower drivers can present it
+          // while input continues to update the next pose.
+          if (pendingFrame) {
+            var status = primaryGl.clientWaitSync(pendingFrame, 0, 0);
+            if (status === primaryGl.TIMEOUT_EXPIRED) return false;
+            primaryGl.deleteSync(pendingFrame);
+            pendingFrame = null;
+          }
+          needsFrame = false;
+          return true;
+        },
+        postMainLoop: function () {
+          if (!primaryGl || failed) return;
+          pendingFrame = primaryGl.fenceSync(primaryGl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          primaryGl.flush();
+        },
         onAbort: rendererError,
         preRun: [],
         postRun: [],
@@ -344,6 +398,9 @@
             window.initWasmFunctions();
             var dims = sizeCanvas();
             Module.ccall('InitContextWebAssembly', 'void', ['number', 'number'], [dims[0], dims[1]]);
+            sizeCanvas();
+            reportProgress(0.96, 'Preparing the first frame…', 'initializing', 0, 0);
+            armInitWatchdog('Waiting for the first WebGL frame timed out.');
             if (typeof window.initBodyMorphShaderBridge === 'function') {
               window.initBodyMorphShaderBridge();
             }
@@ -352,8 +409,12 @@
             }
             // The engine creates an unselected mannequin. Wait for its picking
             // buffer before Android syncs the scene, or AddModel creates a duplicate.
-            requestAnimationFrame(function () {
+            requestAnimationFrame(function finishStartup() {
               if (failed) return;
+              if (!hasLayout()) {
+                requestAnimationFrame(finishStartup);
+                return;
+              }
               selectInitialCharacter();
               clearInitWatchdog();
               window.wasmReady = true;
@@ -605,7 +666,11 @@
         var rect = canvasElement.getBoundingClientRect();
         var offsets = [0.40, 0.41, 0.39];
         for (var i = 0; i < offsets.length && window.wasm.GetSelectedPart() !== 5; i++) {
-          var point = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * offsets[i], bubbles: true };
+          var point = {
+            view: window, bubbles: true,
+            clientX: Math.round(rect.left + rect.width / 2),
+            clientY: Math.round(rect.top + rect.height * offsets[i])
+          };
           ['mousemove', 'mousedown', 'mouseup'].forEach(function (type) {
             canvasElement.dispatchEvent(new MouseEvent(type, point));
           });
@@ -746,6 +811,7 @@
           return callApi('Redo', []);
         },
         lockBodyMorphToSelected: function (modelId) {
+          requestRender();
           var id = bodyMorphProfileIds[modelId] != null ? modelId : lastModelId;
           var profile = bodyMorphProfileIds[id] != null ? bodyMorphProfileIds[id] : 0;
           lastModelId = id;
@@ -784,6 +850,7 @@
               window.lockBodyMorphToSelected(profile);
             }
           }
+          requestRender();
           window.setBodyPartMorphValues(normalized);
           return true;
         },

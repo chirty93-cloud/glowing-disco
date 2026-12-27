@@ -10,6 +10,7 @@ import com.example.i18n.AppLanguage
 import com.example.i18n.Localization
 import com.example.model.BodyMorphs
 import com.example.model.BodyPart
+import com.example.model.BodyPartMorphs
 import com.example.model.CharacterEntity
 import com.example.model.RgbColor
 import com.example.viewmodel.PoserViewModel
@@ -40,6 +41,30 @@ class BodyMorphTest {
         for (language in AppLanguage.entries) {
             assertEquals(parts.keys, Localization.forLanguage(language).morph.labels.keys)
         }
+    }
+
+    @Test fun meshViewCombinesRegionalEditsWithSculptAndClampsOnlyTheResult() {
+        val parts = listOf(BodyPart.CHEST, BodyPart.BREASTS, BodyPart.SHOULDERS,
+            BodyPart.WAIST, BodyPart.HIPS, BodyPart.BUTTOCKS, BodyPart.THIGHS,
+            BodyPart.UPPER_ARMS, BodyPart.CALVES)
+        for ((channel, part) in parts.withIndex()) {
+            val regional = BodyMorphs().withPart(part, -75)
+            val character = CharacterEntity("test", bodyMorphs = regional)
+            val expected = FloatArray(9).apply { this[channel] = -.75f }
+            assertArrayEquals(expected, character.effectiveWasmBodyPartMorphs(), .0001f)
+        }
+
+        val character = CharacterEntity(
+            "test",
+            bodyMorphs = BodyMorphs(muscle = 1f).withPart(BodyPart.CHEST, -75)
+                .withPart(BodyPart.HIPS, 100).withPart(BodyPart.WAIST, -100),
+            bodyPartMorphs = BodyPartMorphs(chest = .8f)
+        )
+        val saved = SceneRepository.decodeCharacter(SceneRepository.encodeCharacter(character))
+        val values = saved.effectiveWasmBodyPartMorphs()
+        assertEquals(.6f, values[0], .0001f)
+        assertEquals(1f, values[4], .0001f)
+        assertEquals(-1f, values[3], .0001f)
     }
 
     @Test fun regionalEditsPreserveProportionsAndNeutralIsExact() {

@@ -122,16 +122,21 @@ data class BodyPartMorphs(
             val m = global.muscle.coerceIn(0f, 1f)
             val w = global.weight.coerceIn(0f, 1f)
             val s = global.skinny.coerceIn(0f, 1f)
+            // Sculpt sliders and the percentage editor are separate in saved scenes.
+            // Combine both contributions before limiting the shader uniform.
+            fun channel(part: BodyPart, sculpt: Float) =
+                (sculpt + global[part] / 100f).coerceIn(-1f, 1f)
+
             return floatArrayOf(
-                (parts.chest + m * 0.55f + w * 0.45f - s * 0.45f).coerceIn(-1f, 1f),
-                (parts.breasts + w * 0.35f - s * 0.30f).coerceIn(-1f, 1f),
-                (parts.shoulders + m * 0.85f + w * 0.15f - s * 0.30f).coerceIn(-1f, 1f),
-                (parts.waist - m * 0.25f + w * 0.85f - s * 0.65f).coerceIn(-1f, 1f),
-                (parts.hips + m * 0.10f + w * 0.75f - s * 0.50f).coerceIn(-1f, 1f),
-                (parts.buttocks + m * 0.20f + w * 0.75f - s * 0.45f).coerceIn(-1f, 1f),
-                (parts.thighs + m * 0.55f + w * 0.65f - s * 0.55f).coerceIn(-1f, 1f),
-                (parts.upperArms + m * 0.80f + w * 0.45f - s * 0.50f).coerceIn(-1f, 1f),
-                (parts.calves + m * 0.50f + w * 0.35f - s * 0.45f).coerceIn(-1f, 1f)
+                channel(BodyPart.CHEST, parts.chest + m * 0.55f + w * 0.45f - s * 0.45f),
+                channel(BodyPart.BREASTS, parts.breasts + w * 0.35f - s * 0.30f),
+                channel(BodyPart.SHOULDERS, parts.shoulders + m * 0.85f + w * 0.15f - s * 0.30f),
+                channel(BodyPart.WAIST, parts.waist - m * 0.25f + w * 0.85f - s * 0.65f),
+                channel(BodyPart.HIPS, parts.hips + m * 0.10f + w * 0.75f - s * 0.50f),
+                channel(BodyPart.BUTTOCKS, parts.buttocks + m * 0.20f + w * 0.75f - s * 0.45f),
+                channel(BodyPart.THIGHS, parts.thighs + m * 0.55f + w * 0.65f - s * 0.55f),
+                channel(BodyPart.UPPER_ARMS, parts.upperArms + m * 0.80f + w * 0.45f - s * 0.50f),
+                channel(BodyPart.CALVES, parts.calves + m * 0.50f + w * 0.35f - s * 0.45f)
             )
         }
     }

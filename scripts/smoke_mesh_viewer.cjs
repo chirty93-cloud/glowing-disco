@@ -27,7 +27,25 @@ async function check(browser, direct) {
   page.setDefaultTimeout(90000);
   try {
     await page.addInitScript(disableWorker => {
-      if (disableWorker) window.Worker = undefined;
+      if (disableWorker) {
+        window.Worker = undefined;
+        // Recreate an Android layout pass where the viewport is known but the
+        // canvas has no height yet. Pointer input must wait for real bounds.
+        document.addEventListener('DOMContentLoaded', () => {
+          // Android WebView may also resolve viewport units to zero on the
+          // overflow-hidden ancestors. Leave this rule in place for the test.
+          const pageStyle = document.createElement('style');
+          pageStyle.textContent = 'html, body { height: 0 }';
+          document.head.appendChild(pageStyle);
+          const style = document.createElement('style');
+          style.textContent = '#canvas { height: 0 !important }';
+          document.head.appendChild(style);
+          requestAnimationFrame(function restoreLayout() {
+            if (!window.Module?.ctx) return requestAnimationFrame(restoreLayout);
+            requestAnimationFrame(() => style.remove());
+          });
+        });
+      }
       window.events = [];
       window.AndroidBridge = { onEvent: raw => window.events.push(JSON.parse(raw)) };
     }, direct);
@@ -44,6 +62,9 @@ async function check(browser, direct) {
     truncate = false;
     await page.reload();
     const ready = await waitFor('ready');
+    assert.equal(await page.evaluate(() =>
+      document.elementFromPoint(innerWidth / 2, innerHeight / 2) === Module.canvas),
+      true, 'The viewport must show the canvas, including after a zero-height layout');
     assert.equal(ready.selection, 5);
     assert.equal(ready.supportsBodyMorphs, true);
     const model = direct ? 'man' : 'female_new';
@@ -59,6 +80,19 @@ async function check(browser, direct) {
     }, model);
     assert.deepEqual(settings, [1, 0, 0, 0, 0.25]);
     assert.equal((await waitFor('morphLocked')).modelId, model);
+    // After idle, editing a slider must schedule a draw even without canvas input.
+    await page.evaluate(() => {
+      window.drawn = 0;
+      const afterFrame = Module.postMainLoop;
+      Module.postMainLoop = () => { afterFrame?.(); window.drawn++; };
+    });
+    await page.waitForTimeout(650);
+    const previous = await page.evaluate(id => {
+      const frames = window.drawn;
+      window.MagicPoserBridge.setBodyPartMorphValues([-0.5], id);
+      return frames;
+    }, model);
+    await page.waitForFunction(count => window.drawn > count, previous);
     const glError = await page.evaluate(() => {
       const gl = document.querySelector('canvas').getContext('webgl2');
       const code = gl.getError();

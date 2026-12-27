@@ -101,13 +101,14 @@ fun BodyShapePanel(
     val morphs = ch.bodyMorphs
     val partMorphs = ch.bodyPartMorphs
     var activeTab by rememberSaveable(isWasmRenderer) { mutableIntStateOf(if (isWasmRenderer) 1 else 0) }
-    val tabs = if (isWasmRenderer) listOf(strings.presetsTab, strings.customizeTab) else listOf(strings.presetsTab, strings.customizeTab, strings.morph.tab)
+    val tabs = listOf(strings.presetsTab, strings.customizeTab, strings.morph.tab)
     val tags = listOf("presets", "sculpt", "morphs")
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SideMenuHeader(title = if (activeTab == 2) strings.morph.title else strings.bodyShape)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             tabs.forEachIndexed { index, label ->
+                if (isWasmRenderer && index == 0) return@forEachIndexed
                 val selected = activeTab == index
                 OutlinedButton(
                     onClick = {
@@ -133,8 +134,8 @@ fun BodyShapePanel(
             return@Column
         }
 
-        // Quick 3D Mesh Geometry Selector Strip
-        Surface(
+        // Geometry styles apply only to the native renderer.
+        if (!isWasmRenderer) Surface(
             color = StudioSurfaceSolid,
             shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, StudioBorder)
@@ -424,7 +425,7 @@ fun BodyShapePanel(
                         }
                     }
                 }
-                Surface(
+                if (!isWasmRenderer) Surface(
                     color = StudioSurfaceSolid,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, StudioBorder)

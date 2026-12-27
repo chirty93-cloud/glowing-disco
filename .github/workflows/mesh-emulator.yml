@@ -1,0 +1,85 @@
+name: Android Mesh View
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Android CI run ID containing the debug APK
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: android-debug-apk
+          path: apk
+
+      - name: Set up Android emulator
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          python3 -m pip install Pillow
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager "emulator" "$image"
+          echo no | avdmanager create avd --name mesh --path "$RUNNER_TEMP/mesh.avd" --package "$image"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'avd.ini.encoding=UTF-8\npath=%s/mesh.avd\ntarget=android-35\n' "$RUNNER_TEMP" > "$ANDROID_AVD_HOME/mesh.ini"
+          cat >> "$RUNNER_TEMP/mesh.avd/config.ini" <<CFG
+          hw.lcd.width=960
+          hw.lcd.height=600
+          hw.lcd.density=120
+          hw.ramSize=4096
+          hw.keyboard=yes
+          hw.gpu.enabled=yes
+          CFG
+
+      - name: Start emulator and install APK
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          mkdir -p evidence
+          "$ANDROID_HOME/emulator/emulator" -avd mesh -no-window -no-snapshot -no-boot-anim \
+            -no-audio -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 4096 > evidence/emulator.log 2>&1 &
+          emulator_pid=$!
+          until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            if ! kill -0 "$emulator_pid" || (( SECONDS > 240 )); then
+              echo "::error::$(tail -12 evidence/emulator.log | tr '\n' ' ')"
+              exit 1
+            fi
+            sleep 3
+          done
+          adb shell wm dismiss-keyguard
+          adb shell input keyevent 82
+          echo "::notice::$(adb shell wm size) $(adb shell wm density)"
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          sleep 10
+          adb install -r apk/app-debug.apk
+          echo "::notice::Installed APK on Android $(adb shell getprop ro.build.version.release)"
+
+      - name: Verify the rendered mesh and morph controls
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          trap 'timeout 6 adb emu kill || true' EXIT
+          python3 scripts/test_mesh_android.py
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: mesh-evidence
+          path: evidence
+          retention-days: 7
+          if-no-files-found: ignore
