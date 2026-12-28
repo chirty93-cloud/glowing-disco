@@ -15,7 +15,7 @@ ENGINE = {
 
 def check(apk):
     with zipfile.ZipFile(apk) as bundle:
-        for name in (*ENGINE, "viewer.html", "initWasmFunctions.js", "mesh_loader_worker.js"):
+        for name in (*ENGINE, "viewer.html", "initWasmFunctions.js", "mesh_gestures.js", "mesh_loader_worker.js"):
             path = "assets/renderer/" + name
             if path not in bundle.namelist() or not bundle.getinfo(path).file_size:
                 raise SystemExit(f"{apk} is missing {path}")

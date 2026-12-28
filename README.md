@@ -16,11 +16,13 @@ Native Kotlin & Jetpack Compose rewrite of Magic Poser Web using OpenGL ES 3.0.
 
 Choose **Tools → Mesh View** to preview the selected built-in character in WebGL 2. Mesh View runs offline in Android System WebView. It starts with one character and its hair, colors and morphs. Use Native 3D for imported meshes and complete saved scenes. If the graphics context stops, **Retry Mesh View** creates a fresh viewer.
 
+Tap to select a character or handle. Drag the background with one finger to orbit. Small movements while resting a finger are ignored. Spread two fingers to zoom in, pinch to zoom out, or move both together to pan. Lift both fingers before starting another orbit.
+
 The APK bundles the matching loader, WebAssembly module and mesh archive from [magicpose-rebuild 0bba0cf](https://github.com/commummy83-blip/magicpose-rebuild/tree/0bba0cff3644936981b88f50d829889c44029f93/public/renderer). Keep these three files together when upgrading the engine.
 
 After building, run `python3 scripts/check_mesh_viewer.py app/build/outputs/apk/debug/app-debug.apk` with Python 3.11 or later to verify the packaged assets. For a WebGL smoke test, run `node scripts/smoke_mesh_viewer.cjs` with Playwright and its Chromium browser installed. Set `CHROMIUM_PATH` to use an existing Chromium executable. The test covers worker and direct loading, a truncated archive, reload, zero-height WebView layouts, character selection, automatic morph targeting, edits after idle, lighting, the grid and WebGL context loss.
 
-To test a built APK on Android 15, open **Actions → Android Mesh View → Run workflow**, select **mesh**, and enter the numeric run ID from the URL of a successful **Android CI** build. The emulator test installs that build’s debug APK, moves sliders and compares the rendered viewport before and after each edit. The **mesh-evidence** artifact includes screenshots and logs.
+To test a built APK on Android 15, open **Actions → Android Mesh View → Run workflow**, select **mesh**, and enter the numeric run ID from the URL of a successful **Android CI** build. The emulator test installs that build’s debug APK, moves sliders and compares the rendered viewport before and after each edit. The **mesh-evidence** artifact includes screenshots and logs. Select **gestures** to test touch jitter, pinch zoom in both directions, and deliberate orbiting with the matching instrumentation APK.
 
 ## Body morphs
 

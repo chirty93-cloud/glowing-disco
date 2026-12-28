@@ -92,6 +92,7 @@ private val ALLOWED_RENDERER_FILES = setOf(
     "index.wasm",
     "index.data",
     "initWasmFunctions.js",
+    "mesh_gestures.js",
     "mesh_loader_worker.js"
 )
 

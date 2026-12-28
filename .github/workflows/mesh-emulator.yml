@@ -5,7 +5,7 @@ on:
       suite:
         description: Test suite
         type: choice
-        options: [mesh, imports]
+        options: [mesh, imports, gestures]
         default: mesh
       run_id:
         description: Android CI run ID containing the debug APK
@@ -30,7 +30,7 @@ jobs:
           path: apk
 
       - uses: actions/download-artifact@v8.0.2
-        if: inputs.suite == 'imports'
+        if: inputs.suite != 'mesh'
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run_id }}
@@ -89,16 +89,16 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           trap 'timeout 6 adb emu kill || true' EXIT
-          if [[ "$SUITE" == "imports" ]]; then
-            bash scripts/run_import_test.sh
-          else
+          if [[ "$SUITE" == "mesh" ]]; then
             python3 scripts/test_mesh_android.py
+          else
+            bash scripts/run_instrumentation.sh "$SUITE"
           fi
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: ${{ inputs.suite == 'imports' && 'import-evidence' || 'mesh-evidence' }}
+          name: ${{ inputs.suite == 'imports' && 'import-evidence' || inputs.suite == 'gestures' && 'gesture-evidence' || 'mesh-evidence' }}
           path: evidence
           retention-days: 7
           if-no-files-found: ignore

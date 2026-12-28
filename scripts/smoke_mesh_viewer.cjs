@@ -8,6 +8,42 @@ const { chromium } = require('playwright');
 const root = path.join(__dirname, '../app/src/main/assets/renderer');
 const mime = { html: 'text/html', js: 'application/javascript', wasm: 'application/wasm', data: 'application/octet-stream' };
 
+async function checkTouch(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, points) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: points.map(([x, y], id) => ({ x, y, id }))
+  });
+  await page.evaluate(() => {
+    window.inputs = [];
+    for (const type of ['mousedown', 'mousemove', 'mouseup', 'wheel', 'click']) {
+      Module.canvas.addEventListener(type, e => inputs.push([type, e.clientX, e.clientY, e.deltaY]));
+    }
+  });
+  const read = () => page.evaluate(() => inputs.splice(0));
+  await send('touchStart', [[60, 120]]);
+  await send('touchMove', [[63, 123]]);
+  assert.deepEqual(await read(), [], 'A resting finger must not start a drag');
+  await send('touchCancel', []);
+  for (const [from, to] of [[60, 100], [100, 60]]) {
+    const pair = r => [[180 - r, 300], [180 + r, 300]];
+    await send('touchStart', pair(from));
+    await send('touchMove', pair(to));
+    await send('touchEnd', []);
+    const events = await read();
+    assert.equal(events.length, 4);
+    assert.ok(events.every(([kind, , , dy]) => kind === 'wheel' && dy * (to - from) < 0));
+  }
+  await send('touchStart', [[60, 120]]);
+  await send('touchMove', [[170, 120]]);
+  await send('touchEnd', []);
+  const drag = await read();
+  assert.equal(drag[drag.length - 1][0], 'mouseup');
+  assert.equal(drag[drag.length - 1][1], 84, '110px swipe should produce a 24px drag');
+  assert.equal(drag.filter(([type]) => type === 'mousedown').length, 1);
+  assert.ok(!drag.some(([type]) => type === 'click'));
+  await cdp.detach();
+}
+
 async function check(browser, direct) {
   let truncate = true;
   const server = http.createServer((req, res) => {
@@ -23,7 +59,7 @@ async function check(browser, direct) {
     else fs.createReadStream(file).pipe(res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const page = await browser.newPage({ viewport: direct ? { width: 640, height: 320 } : { width: 360, height: 600 } });
+  const page = await browser.newPage({ hasTouch: true, viewport: direct ? { width: 640, height: 320 } : { width: 360, height: 600 } });
   page.setDefaultTimeout(90000);
   try {
     await page.addInitScript(disableWorker => {
@@ -102,12 +138,13 @@ async function check(browser, direct) {
       await page.waitForFunction(() => getBodyMorphTargetStatus() === 'locked');
       await page.waitForTimeout(800);
       for (const [x, id, chest] of [[140, 'first', -0.5], [320, 'second', 0.75]]) {
-        await page.mouse.click(x, 128);
+        await page.touchscreen.tap(x, 128);
         await page.waitForFunction(id =>
           events.some(e => e.type === 'characterSelected' && e.characterId === id), id, { timeout: 8000 });
         assert.equal(await page.evaluate(() => getBodyPartMorphValues()[0]), chest);
       }
     }
+    if (!direct) await checkTouch(page);
     const glError = await page.evaluate(() => {
       const gl = document.querySelector('canvas').getContext('webgl2');
       const code = gl.getError();

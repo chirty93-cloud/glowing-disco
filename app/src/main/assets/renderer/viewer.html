@@ -28,6 +28,7 @@
 </head>
 <body>
   <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <script src="mesh_gestures.js"></script>
   <script>
     (function () {
       var canvasElement = document.getElementById('canvas');
@@ -103,6 +104,8 @@
        'keydown', 'keyup', 'visibilitychange', 'focus'].forEach(function (type) {
         window.addEventListener(type, requestRender, true);
       });
+
+      installMeshGestures(canvasElement, () => getApi() && hasLayout(), requestRender);
 
       function sizeCanvas() {
         requestRender();
