@@ -87,8 +87,20 @@ class MeshGestureTest {
     }
 
     private fun capture(name: String): Bitmap {
-        SystemClock.sleep(2000)
-        val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        // The contour callback can run before WebView has presented the new
+        // character. Wait for the compositor, then compare settled frames.
+        val deadline = SystemClock.elapsedRealtime() + 30000
+        SystemClock.sleep(2500)
+        var shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        while (true) {
+            SystemClock.sleep(1200)
+            val next = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            val difference = changed(shot, next)
+            shot.recycle()
+            shot = next
+            if (difference < 50) break
+            check(SystemClock.elapsedRealtime() < deadline) { "Unstable viewport at $name" }
+        }
         File(evidence, "$name.png").outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return shot
     }
@@ -112,6 +124,17 @@ class MeshGestureTest {
                 ViewModelProvider(activity)[PoserViewModel::class.java].setRendererMode(RendererMode.WASM_MESH)
             }
             waitForMesh(activity)
+            // Synchronize with the compositor after the initial mannequin is replaced.
+            val presented = CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                val view = checkNotNull(webView(activity.window.decorView))
+                view.evaluateJavascript("Module.ctx.finish()") {
+                    view.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) = presented.countDown()
+                    })
+                }
+            }
+            check(presented.await(30, TimeUnit.SECONDS)) { "WebView did not present the character" }
             val baseline = capture("start")
             val x = baseline.width / 2f
             val y = baseline.height / 2f

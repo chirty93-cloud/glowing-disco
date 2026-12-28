@@ -160,7 +160,10 @@ def test():
 
     tap("Sculpt")
     find("Muscle")
-    assert not any(text in ("Chest", "SeekBar Chest", "Body Part Morphs") for text, _ in dump())
+    # "Chest" remains visible in undo history. Count the actual controls.
+    controls = [text for text, _ in dump()]
+    assert "Body Part Morphs" not in controls and "SeekBar Chest" not in controls
+    assert sum(text.startswith("SeekBar") for text in controls) == 3, summary(dump())
     notice("Body follows the selection without a second lock or duplicate chest control")
     before = capture("mesh-before")
     slide("Muscle")
