@@ -99,7 +99,7 @@ fun PoserScreen(
     // Stage heavy child attachment after Frame 1 so VRI[MainActivity] finishes SurfaceSyncGroup well under 1000ms.
     var mountStage by remember { mutableIntStateOf(0) }
     val isWasmMode = uiState.rendererMode == RendererMode.WASM_MESH
-    val activeMorphChar = uiState.selectedCharacter ?: uiState.characters.firstOrNull()
+    val activeMorphChar = uiState.selectedCharacter
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -167,10 +167,12 @@ fun PoserScreen(
                 controller = wasmController,
                 strings = strings,
                 onStateChanged = { wasmState = it },
+                onSelectCharacter = viewModel::selectMeshCharacter,
                 onReady = {
                     val ch = uiState.selectedCharacter ?: uiState.characters.firstOrNull()
                     if (ch != null) {
                         wasmController.syncInitialCharacter(
+                            characterId = ch.id,
                             modelId = ch.type.wasmModelId,
                             hairId = ch.hairStyle.key,
                             bodyColor = ch.bodyColor,
@@ -284,8 +286,8 @@ fun PoserScreen(
                         viewModel.toggleManipulatorMode()
                     },
                     onDuplicate = {
-                        if (isWasmMode) wasmController.duplicate()
                         viewModel.duplicateSelected()
+                        if (isWasmMode) wasmController.duplicate(viewModel.uiState.value.selectedCharacter?.id)
                     },
                     onRemove = {
                         if (isWasmMode) wasmController.remove()
@@ -499,8 +501,10 @@ fun PoserScreen(
                                 SideMenu.ADD_MENU -> AddObjectMenuContent(
                                     strings = strings,
                                     onAddCharacter = { type ->
-                                        if (isWasmMode) wasmController.addModel(type, resetMorphs = true)
                                         viewModel.addModel(type)
+                                        if (isWasmMode) viewModel.uiState.value.selectedCharacter?.let {
+                                            wasmController.addModel(type, it.id)
+                                        }
                                     },
                                     onAddProp = { propType ->
                                         if (isWasmMode) wasmController.addProp(propType)
@@ -533,19 +537,11 @@ fun PoserScreen(
                                     onEditBodyPart = viewModel::editBodyPart,
                                     // The effect above syncs only edits accepted by the view model.
                                     onBodyMorphsChange = viewModel::setBodyMorphs,
-                                    onBodyPartMorphsChange = viewModel::setBodyPartMorphs,
-                                    onResetBodyPartMorphs = viewModel::resetBodyPartMorphs,
                                     onResetBodyShape = viewModel::resetBodyShape,
                                     onBeginHistory = viewModel::beginHistoryBatch,
                                     onEndHistory = viewModel::endHistoryBatch,
                                     isWasmRenderer = isWasmMode,
-                                    wasmMorphStatus = wasmState.morphStatus,
-                                    wasmLockedModelId = wasmState.lockedModelId,
-                                    wasmSupportsBodyMorphs = wasmState.supportsBodyMorphs,
-                                    onLockWasmMorphTarget = {
-                                        val modelId = activeMorphChar?.type?.wasmModelId ?: "female_new"
-                                        wasmController.lockBodyMorphToSelected(modelId)
-                                    }
+                                    wasmSupportsBodyMorphs = !isWasmMode || wasmState.supportsBodyMorphs
                                 )
                                 SideMenu.HAND_MENU -> HandControlsPanel(
                                     uiState = uiState,

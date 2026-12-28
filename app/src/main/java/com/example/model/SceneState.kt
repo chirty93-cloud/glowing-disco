@@ -1,6 +1,7 @@
 package com.example.model
 
 import com.example.i18n.StudioStrings
+import kotlin.math.roundToInt
 
 data class Vec3(
     val x: Float = 0f,
@@ -111,6 +112,19 @@ data class BodyPartMorphs(
     fun toFloatArray(): FloatArray = floatArrayOf(
         chest, breasts, shoulders, waist, hips, buttocks, thighs, upperArms, calves
     )
+
+    // Older scenes can have a second set of regional sliders in Sculpt.
+    fun without(part: BodyPart): BodyPartMorphs = when (part) {
+        BodyPart.CHEST -> copy(chest = 0f)
+        BodyPart.BREASTS -> copy(breasts = 0f)
+        BodyPart.SHOULDERS -> copy(shoulders = 0f)
+        BodyPart.WAIST -> copy(waist = 0f)
+        BodyPart.HIPS -> copy(hips = 0f)
+        BodyPart.BUTTOCKS -> copy(buttocks = 0f)
+        BodyPart.THIGHS -> copy(thighs = 0f)
+        BodyPart.UPPER_ARMS -> copy(upperArms = 0f)
+        BodyPart.CALVES -> copy(calves = 0f)
+    }
 
     fun isNeutral(): Boolean =
         chest == 0f && breasts == 0f && shoulders == 0f &&
@@ -248,6 +262,9 @@ data class CharacterEntity(
         get() = customMeshId != null
 
     fun displayName(strings: StudioStrings): String = customName ?: type.label(strings)
+
+    fun regionalPercent(part: BodyPart): Int =
+        (bodyMorphs[part] + (bodyPartMorphs.toFloatArray()[part.ordinal] * 100).roundToInt()).coerceIn(-100, 100)
 
     fun effectiveWasmBodyPartMorphs(): FloatArray =
         BodyPartMorphs.fromEffective(bodyMorphs, bodyPartMorphs)

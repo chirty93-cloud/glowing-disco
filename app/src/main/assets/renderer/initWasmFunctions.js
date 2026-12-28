@@ -208,28 +208,57 @@ function initWasmFunctions() {
     return x;
   };
 
+  // The renderer draws an outline for the selected character. Associate that
+  // draw with the scene ID, since several instances can share a mesh profile.
+  const characters = new Map();
+  let activeId = null;
+  window.bindMorphCharacter = id => {
+    activeId = id || null;
+  };
+  window.removeMorphCharacter = () => {
+    characters.delete(activeId);
+    activeId = null;
+    bodyMorphTargetSignature = null;
+    bodyMorphLockRequested = false;
+    window.bodyMorphTargetStatus = "unlocked";
+  };
+  const sameRoot = (a, b) => b && a.every((v, i) => Math.abs(v - b[i]) < 0.0001);
   let selectedIsTarget = false;
   window.isSelectedMorphTarget = () => selectedIsTarget || bodyMorphLockRequested;
   const applyBodyMorphForDraw = (gl, program) => {
     const signature = bodyMorphRootSignature(gl, program, bodyMorphLocations, morphBoneCache);
     recordCharacter(gl, program, signature);
     if (!signature) return;
-    const isContour = isBodyMorphContourProgram(gl, program, contourPrograms);
-    const contourProfile = isContour ? meshProfile(gl, program) : null;
-    if (bodyMorphLockRequested && contourProfile !== null) {
-      bodyMorphTargetProfile = contourProfile;
+    const profile = meshProfile(gl, program);
+    const outlined = profile !== null && isBodyMorphContourProgram(gl, program, contourPrograms);
+    if (bodyMorphLockRequested && outlined) {
+      bodyMorphTargetProfile = profile;
       bodyMorphTargetSignature = signature;
+      if (activeId) characters.set(activeId, { profile, signature, values: bodyPartMorphValues });
       bodyMorphLockRequested = false;
       window.bodyMorphTargetStatus = "locked";
-      window.dispatchEvent(new CustomEvent("poser-morph-locked", { detail: bodyMorphTargetProfile }));
+      window.dispatchEvent(new CustomEvent("poser-morph-locked", { detail: profile }));
     }
-    const isTarget = bodyMorphTargetSignature && signature.every((value, index) => Math.abs(value - bodyMorphTargetSignature[index]) < 0.0001);
-    const isBody = isTarget && (contourProfile ?? meshProfile(gl, program)) === bodyMorphTargetProfile;
-    if (contourProfile !== null) selectedIsTarget = Boolean(isBody);
-    const enabled = isBody && bodyPartMorphValues.some(Boolean);
-    applyBodyMorphUniform(gl, program, bodyPartMorphValues, bodyMorphTargetProfile, Boolean(enabled), bodyMorphLocations);
-    const profile = contourProfile ?? meshProfile(gl, program);
-    return profile === null ? null : { profile, enabled: Boolean(enabled) };
+    const current = profile === bodyMorphTargetProfile && sameRoot(signature, bodyMorphTargetSignature);
+    let values = current ? bodyPartMorphValues : null;
+    if (!current && profile !== null) {
+      for (const [id, character] of characters) {
+        if (profile !== character.profile || !sameRoot(signature, character.signature)) continue;
+        values = character.values;
+        if (outlined && id !== activeId) {
+          activeId = id;
+          bodyMorphTargetSignature = signature;
+          bodyMorphTargetProfile = profile;
+          bodyPartMorphValues = values;
+          window.dispatchEvent(new CustomEvent("poser-character-selected", { detail: { id, profile } }));
+        }
+        break;
+      }
+    }
+    if (outlined) selectedIsTarget = Boolean(values);
+    const enabled = Boolean(values && values.some(Boolean));
+    applyBodyMorphUniform(gl, program, values || bodyPartMorphValues, profile ?? 0, enabled, bodyMorphLocations);
+    return profile === null ? null : { profile, enabled };
   };
   window.bodyMorphTargetStatus = "unlocked";
   window.getBodyPartMorphValues = function () {
@@ -237,7 +266,8 @@ function initWasmFunctions() {
   };
   window.setBodyPartMorphValues = function (values) {
     bodyPartMorphValues = Array.from({ length: 9 }, (_, index) => Math.max(-1, Math.min(1, Number(values[index]) || 0)));
-    // Uniforms are uploaded at draw time after the selected mesh is bound.
+    const character = characters.get(activeId);
+    if (character) character.values = bodyPartMorphValues;
   };
   window.setBodyMorphProfile = function (profile) {
     bodyMorphProfile = Math.max(0, Math.min(5, Math.round(Number(profile) || 0)));

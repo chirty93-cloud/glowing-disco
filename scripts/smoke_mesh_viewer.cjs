@@ -23,7 +23,7 @@ async function check(browser, direct) {
     else fs.createReadStream(file).pipe(res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const page = await browser.newPage({ viewport: direct ? { width: 600, height: 320 } : { width: 360, height: 600 } });
+  const page = await browser.newPage({ viewport: direct ? { width: 640, height: 320 } : { width: 360, height: 600 } });
   page.setDefaultTimeout(90000);
   try {
     await page.addInitScript(disableWorker => {
@@ -71,7 +71,7 @@ async function check(browser, direct) {
     const settings = await page.evaluate(id => {
       const bridge = window.MagicPoserBridge;
       bridge.syncInitialCharacter(id, 'naked', null, null, [0.25],
-        { grid: true, sky: true, sportswear: true, brightness: 0, giStrength: 0 });
+        { grid: true, sky: true, sportswear: true, brightness: 0, giStrength: 0 }, 'first');
       const state = [wasm.GetGridLines(), wasm.GetBrightness(), wasm.GetGIStrength()];
       bridge.setGrid(false);
       bridge.setBrightness(0.7);
@@ -93,6 +93,21 @@ async function check(browser, direct) {
       return frames;
     }, model);
     await page.waitForFunction(count => window.drawn > count, previous);
+    if (direct) {
+      // Two identical models must be distinguished by scene ID, even after framing.
+      await page.evaluate(() => {
+        MagicPoserBridge.addModel('man', true, 'second');
+        MagicPoserBridge.setBodyPartMorphValues([0.75], 'man');
+      });
+      await page.waitForFunction(() => getBodyMorphTargetStatus() === 'locked');
+      await page.waitForTimeout(800);
+      for (const [x, id, chest] of [[140, 'first', -0.5], [320, 'second', 0.75]]) {
+        await page.mouse.click(x, 128);
+        await page.waitForFunction(id =>
+          events.some(e => e.type === 'characterSelected' && e.characterId === id), id, { timeout: 8000 });
+        assert.equal(await page.evaluate(() => getBodyPartMorphValues()[0]), chest);
+      }
+    }
     const glError = await page.evaluate(() => {
       const gl = document.querySelector('canvas').getContext('webgl2');
       const code = gl.getError();

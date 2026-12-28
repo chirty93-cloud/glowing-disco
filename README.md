@@ -18,16 +18,16 @@ Choose **Tools → Mesh View** to preview the selected built-in character in Web
 
 The APK bundles the matching loader, WebAssembly module and mesh archive from [magicpose-rebuild 0bba0cf](https://github.com/commummy83-blip/magicpose-rebuild/tree/0bba0cff3644936981b88f50d829889c44029f93/public/renderer). Keep these three files together when upgrading the engine.
 
-After building, run `python3 scripts/check_mesh_viewer.py app/build/outputs/apk/debug/app-debug.apk` with Python 3.11 or later to verify the packaged assets. For a WebGL smoke test, run `node scripts/smoke_mesh_viewer.cjs` with Playwright and its Chromium browser installed. Set `CHROMIUM_PATH` to use an existing Chromium executable. The test covers worker and direct loading, a truncated archive, reload, zero-height WebView layouts, character selection, morph locking, edits after idle, lighting, the grid and WebGL context loss.
+After building, run `python3 scripts/check_mesh_viewer.py app/build/outputs/apk/debug/app-debug.apk` with Python 3.11 or later to verify the packaged assets. For a WebGL smoke test, run `node scripts/smoke_mesh_viewer.cjs` with Playwright and its Chromium browser installed. Set `CHROMIUM_PATH` to use an existing Chromium executable. The test covers worker and direct loading, a truncated archive, reload, zero-height WebView layouts, character selection, automatic morph targeting, edits after idle, lighting, the grid and WebGL context loss.
 
 To test a built APK on Android 15, open **Actions → Android Mesh View → Run workflow**, select **mesh**, and enter the numeric run ID from the URL of a successful **Android CI** build. The emulator test installs that build’s debug APK, moves sliders and compares the rendered viewport before and after each edit. The **mesh-evidence** artifact includes screenshots and logs.
 
 ## Body morphs
 
-Select an unlocked built-in character and open **Body → Morphs** in Native 3D or Mesh View. Drag a slider or tap its percentage to enter a value from −100 to +100. Use **±** to switch signs. Zero keeps the original size for that region.
+Select an unlocked built-in character and open **Body** in Native 3D or Mesh View. The panel opens on **Morphs** and follows the selected character automatically. Drag a slider or tap its percentage to enter a value from −100 to +100. Use **±** to switch signs. Zero keeps the original size for that region.
 
 - Edit the chest, breasts, shoulders, waist, hips, buttocks, thighs, upper arms, and calves independently. Mesh View combines these percentages with the separate **Sculpt** sliders and limits the final adjustment for each region to −100% through +100%.
-- The panel stays locked to the displayed character while open. Tap another character and choose **Lock selected** to switch targets.
+- Tap a different character to switch targets. The panel shows its name and number. **Sculpt** contains the whole-body muscle, weight, and skinny controls.
 - **Reset body sizes** clears just these nine edits. **Sculpt → Reset Shape** also clears the preset, mesh overrides, and global sliders. Edits support undo, redo, duplication, and scene saves.
 - Sculpted and organic bodies use tapered mesh deformation with approximate contact checks. Angular and cylindrical styles use segment scaling. Imported GLB and FBX rigs do not support this editor.
 

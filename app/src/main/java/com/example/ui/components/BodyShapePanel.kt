@@ -60,7 +60,8 @@ import com.example.i18n.StudioStrings
 import com.example.model.BodyMeshStyle
 import com.example.model.BodyMorphs
 import com.example.model.BodyPart
-import com.example.model.BodyPartMorphs
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import com.example.model.BodyProportions
 import com.example.model.BodyShapePreset
 import com.example.model.PosePresets
@@ -84,28 +85,35 @@ fun BodyShapePanel(
     onProportionsChange: (BodyProportions) -> Unit,
     onBodyMorphsChange: (BodyMorphs) -> Unit = {},
     onEditBodyPart: (String, BodyPart?, Int, String) -> Unit,
-    onBodyPartMorphsChange: (BodyPartMorphs) -> Unit = {},
-    onResetBodyPartMorphs: () -> Unit = {},
     onResetBodyShape: () -> Unit,
     onBeginHistory: (String) -> Unit,
     onEndHistory: () -> Unit,
     isWasmRenderer: Boolean = false,
-    wasmMorphStatus: String = "unlocked",
-    wasmLockedModelId: String? = null,
-    wasmSupportsBodyMorphs: Boolean = true,
-    onLockWasmMorphTarget: () -> Unit = {}
+    wasmSupportsBodyMorphs: Boolean = true
 ) {
-    val ch = uiState.selectedCharacter ?: uiState.characters.firstOrNull() ?: return
+    val ch = uiState.selectedCharacter
+    DisposableEffect(ch?.id) { onDispose { onEndHistory() } }
+    if (ch == null || ch.locked || ch.isCustomMainModel || !wasmSupportsBodyMorphs) {
+        Text(
+            if (!wasmSupportsBodyMorphs) strings.morphUnavailable else strings.morph.unavailable,
+            color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+        )
+        return
+    }
     val effectiveStyle = ch.effectiveMeshStyle
     val effectiveProps = ch.baseProportions
     val morphs = ch.bodyMorphs
-    val partMorphs = ch.bodyPartMorphs
-    var activeTab by rememberSaveable(isWasmRenderer) { mutableIntStateOf(if (isWasmRenderer) 1 else 0) }
+    var activeTab by rememberSaveable(isWasmRenderer) { mutableIntStateOf(2) }
     val tabs = listOf(strings.presetsTab, strings.customizeTab, strings.morph.tab)
     val tags = listOf("presets", "sculpt", "morphs")
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SideMenuHeader(title = if (activeTab == 2) strings.morph.title else strings.bodyShape)
+        Text(
+            "${ch.displayName(strings)} #${uiState.characters.indexOf(ch) + 1}",
+            color = StudioCyan, style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.testTag("body_selected_character")
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             tabs.forEachIndexed { index, label ->
                 if (isWasmRenderer && index == 0) return@forEachIndexed
@@ -130,7 +138,7 @@ fun BodyShapePanel(
         }
 
         if (activeTab == 2) {
-            BodyMorphEditor(uiState, strings, onEditBodyPart, onEndHistory)
+            key(ch.id) { BodyMorphEditor(ch, strings, onEditBodyPart, onEndHistory) }
             return@Column
         }
 
@@ -206,48 +214,6 @@ fun BodyShapePanel(
                     .heightIn(max = 300.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                if (isWasmRenderer) {
-                    Surface(
-                        color = StudioSurfaceSolid,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (wasmMorphStatus == "locked") StudioCyan.copy(alpha = 0.7f) else StudioBorder
-                        )
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(10.dp)
-                        ) {
-                            val statusText = when {
-                                !wasmSupportsBodyMorphs -> strings.morphUnavailable
-                                wasmMorphStatus == "locked" -> "${strings.morphLockedTo}: ${wasmLockedModelId ?: ch.type.wasmModelId}"
-                                wasmMorphStatus == "waiting" -> strings.morphWaitingLock
-                                else -> strings.morphUnlocked
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (wasmMorphStatus == "locked") StudioCyan else TextSecondary,
-                                modifier = Modifier.testTag("wasm_morph_status_label")
-                            )
-                            if (wasmSupportsBodyMorphs) {
-                                OutlinedButton(
-                                    onClick = onLockWasmMorphTarget,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, StudioCyan),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioCyan),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("wasm_lock_morph_button")
-                                ) {
-                                    Text(strings.morphLockSelected, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                }
                 Surface(
                     color = StudioSurfaceSolid,
                     shape = RoundedCornerShape(10.dp),
@@ -290,139 +256,6 @@ fun BodyShapePanel(
                             },
                             onValueChangeFinished = onEndHistory
                         )
-                    }
-                }
-                // 9-part Body Morph controls matching magicpose-rebuild shader uniforms
-                Surface(
-                    color = StudioSurfaceSolid,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, StudioBorder)
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            text = strings.bodyPartMorphsTitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            modifier = Modifier.padding(bottom = 2.dp)
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphChest,
-                            value = partMorphs.chest,
-                            range = -1f..1f,
-                            testTag = "slider_part_chest",
-                            onValueChange = {
-                                onBeginHistory(strings.morphChest)
-                                onBodyPartMorphsChange(partMorphs.copy(chest = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphBreasts,
-                            value = partMorphs.breasts,
-                            range = -1f..1f,
-                            testTag = "slider_part_breasts",
-                            onValueChange = {
-                                onBeginHistory(strings.morphBreasts)
-                                onBodyPartMorphsChange(partMorphs.copy(breasts = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphShoulders,
-                            value = partMorphs.shoulders,
-                            range = -1f..1f,
-                            testTag = "slider_part_shoulders",
-                            onValueChange = {
-                                onBeginHistory(strings.morphShoulders)
-                                onBodyPartMorphsChange(partMorphs.copy(shoulders = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphWaist,
-                            value = partMorphs.waist,
-                            range = -1f..1f,
-                            testTag = "slider_part_waist",
-                            onValueChange = {
-                                onBeginHistory(strings.morphWaist)
-                                onBodyPartMorphsChange(partMorphs.copy(waist = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphHips,
-                            value = partMorphs.hips,
-                            range = -1f..1f,
-                            testTag = "slider_part_hips",
-                            onValueChange = {
-                                onBeginHistory(strings.morphHips)
-                                onBodyPartMorphsChange(partMorphs.copy(hips = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphButtocks,
-                            value = partMorphs.buttocks,
-                            range = -1f..1f,
-                            testTag = "slider_part_buttocks",
-                            onValueChange = {
-                                onBeginHistory(strings.morphButtocks)
-                                onBodyPartMorphsChange(partMorphs.copy(buttocks = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphThighs,
-                            value = partMorphs.thighs,
-                            range = -1f..1f,
-                            testTag = "slider_part_thighs",
-                            onValueChange = {
-                                onBeginHistory(strings.morphThighs)
-                                onBodyPartMorphsChange(partMorphs.copy(thighs = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphUpperArms,
-                            value = partMorphs.upperArms,
-                            range = -1f..1f,
-                            testTag = "slider_part_upper_arms",
-                            onValueChange = {
-                                onBeginHistory(strings.morphUpperArms)
-                                onBodyPartMorphsChange(partMorphs.copy(upperArms = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        ProportionSliderRow(
-                            label = strings.morphCalves,
-                            value = partMorphs.calves,
-                            range = -1f..1f,
-                            testTag = "slider_part_calves",
-                            onValueChange = {
-                                onBeginHistory(strings.morphCalves)
-                                onBodyPartMorphsChange(partMorphs.copy(calves = it))
-                            },
-                            onValueChangeFinished = onEndHistory
-                        )
-                        OutlinedButton(
-                            onClick = onResetBodyPartMorphs,
-                            border = BorderStroke(1.dp, StudioBorder),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .minimumInteractiveComponentSize()
-                                .testTag("body_part_morphs_reset_button")
-                        ) {
-                            Text(
-                                text = strings.resetBodyParts,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
                     }
                 }
                 if (!isWasmRenderer) Surface(

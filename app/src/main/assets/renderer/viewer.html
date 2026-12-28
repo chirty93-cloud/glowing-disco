@@ -239,6 +239,11 @@
         emitSelectionState();
       }, false);
 
+      window.addEventListener('poser-character-selected', function (event) {
+        lastModelId = profileIdToModel[event.detail.profile];
+        emit({ type: 'characterSelected', characterId: event.detail.id });
+      });
+
       window.addEventListener('poser-morph-locked', function (event) {
         var modelId = profileIdToModel[event.detail] || lastModelId;
         lastModelId = modelId;
@@ -693,13 +698,14 @@
           emit({ type: 'pong', seq: Number(seq) || 0 });
           return true;
         },
-        addModel: function (modelId, resetMorphs) {
+        addModel: function (modelId, resetMorphs, characterId) {
           return runModelOp(modelId, function () {
             var id = bodyMorphProfileIds[modelId] != null ? modelId : 'man';
             var profile = bodyMorphProfileIds[id];
             lastModelId = id;
             if (typeof window.setBodyMorphProfile === 'function') window.setBodyMorphProfile(profile);
             var ok = callApi('AddModel', [id]);
+            if (ok) window.bindMorphCharacter(characterId);
             if (ok && resetMorphs && typeof window.setBodyPartMorphValues === 'function') {
               window.setBodyPartMorphValues([0, 0, 0, 0, 0, 0, 0, 0, 0]);
             }
@@ -791,13 +797,19 @@
         setPropScale: function (x, y, z) {
           return callApi('SetPropScale', [Math.max(0.1, Number(x) || 1), Math.max(0.1, Number(y) || 1), Math.max(0.1, Number(z) || 1)]);
         },
-        duplicate: function () {
+        duplicate: function (characterId) {
           var ok = callApi('Duplicate', []);
+          if (ok && characterId) {
+            window.bindMorphCharacter(characterId);
+            window.lockBodyMorphToSelected();
+          }
           emitSelectionState();
           return ok;
         },
         remove: function () {
+          var character = getApi()?.GetSelectedPart() === 5;
           var ok = callApi('Remove', []);
+          if (ok && character) window.removeMorphCharacter();
           emitSelectionState();
           return ok;
         },
@@ -854,8 +866,9 @@
           window.setBodyPartMorphValues(normalized);
           return true;
         },
-        syncInitialCharacter: function (modelId, hairId, bodyColor, hairColor, morphValues, settings) {
+        syncInitialCharacter: function (modelId, hairId, bodyColor, hairColor, morphValues, settings, characterId) {
           if (!getApi()) return false;
+          window.bindMorphCharacter(characterId);
           if (settings) {
             this.setGrid(settings.grid);
             this.setSky(settings.sky);

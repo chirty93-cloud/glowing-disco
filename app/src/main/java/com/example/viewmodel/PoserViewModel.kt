@@ -1177,8 +1177,8 @@ class PoserViewModel : ViewModel() {
 
     fun setBodyMorphs(morphs: BodyMorphs) {
         _uiState.update { cur ->
-            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
-            if (ch.locked) return@update cur
+            val ch = cur.selectedCharacter ?: return@update cur
+            if (ch.locked || ch.isCustomMainModel) return@update cur
             val clamped = ch.bodyMorphs.copy(
                 muscle = morphs.muscle.coerceIn(0f, 1f),
                 weight = morphs.weight.coerceIn(0f, 1f),
@@ -1193,48 +1193,31 @@ class PoserViewModel : ViewModel() {
         }
     }
 
-    // A null part resets only regional edits. Preserve the preset and whole-body sliders.
+    fun selectMeshCharacter(id: String) {
+        val state = _uiState.value
+        if (state.rendererMode != RendererMode.WASM_MESH || state.selectedEntityId == id ||
+            state.characters.none { it.id == id && !it.isCustomMainModel }) return
+        endHistoryBatch()
+        _uiState.update { it.copy(
+            selectedEntityId = id,
+            selectedJoint = JointId.PELVIS,
+            selectedPart = SelectedPart.SKEL_MODEL
+        ) }
+    }
+
+    // Migrate only the edited region of an older scene. Reset clears both layers.
     fun editBodyPart(targetId: String, part: BodyPart?, percent: Int, label: String) {
-        val cur = _uiState.value
-        val target = cur.characters.firstOrNull { it.id == targetId } ?: return
-        if (target.locked || target.isCustomMainModel) return
+        val target = _uiState.value.selectedCharacter ?: return
+        if (target.id != targetId || target.locked || target.isCustomMainModel) return
         val morphs = if (part == null) target.bodyMorphs.copy(parts = emptyMap())
             else target.bodyMorphs.withPart(part, percent)
-        if (morphs == target.bodyMorphs) return
+        val legacy = if (part == null) BodyPartMorphs() else target.bodyPartMorphs.without(part)
+        if (morphs == target.bodyMorphs && legacy == target.bodyPartMorphs) return
         beginHistoryBatch(label)
         _uiState.update { state ->
             state.copy(characters = state.characters.map {
-                if (it.id == targetId) it.copy(bodyMorphs = morphs) else it
+                if (it.id == targetId) it.copy(bodyMorphs = morphs, bodyPartMorphs = legacy) else it
             })
-        }
-    }
-
-    fun setBodyPartMorphs(partMorphs: BodyPartMorphs) {
-        _uiState.update { cur ->
-            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
-            if (ch.locked) return@update cur
-            val clamped = partMorphs.clamped()
-            cur.copy(
-                selectedEntityId = ch.id,
-                characters = cur.characters.map {
-                    if (it.id == ch.id) it.copy(bodyPartMorphs = clamped) else it
-                }
-            )
-        }
-    }
-
-    fun resetBodyPartMorphs() {
-        endHistoryBatch()
-        _uiState.update { cur ->
-            val ch = cur.selectedCharacter ?: cur.characters.firstOrNull() ?: return@update cur
-            if (ch.locked || ch.bodyPartMorphs.isNeutral()) return@update cur
-            pushHistory(cur, "Reset Body Parts")
-            cur.copy(
-                selectedEntityId = ch.id,
-                characters = cur.characters.map {
-                    if (it.id == ch.id) it.copy(bodyPartMorphs = BodyPartMorphs()) else it
-                }
-            ).withHistoryMeta()
         }
     }
 

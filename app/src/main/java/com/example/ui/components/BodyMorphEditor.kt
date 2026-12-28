@@ -17,7 +17,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,38 +36,18 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.viewmodel.PoserUiState
+import com.example.model.CharacterEntity
 import kotlin.math.roundToInt
 
 @Composable
 internal fun BodyMorphEditor(
-    state: PoserUiState,
+    target: CharacterEntity,
     strings: StudioStrings,
     onEdit: (String, BodyPart?, Int, String) -> Unit,
     onEnd: () -> Unit
 ) {
     val text = strings.morph
-    val selected = state.selectedCharacter?.takeUnless { it.locked || it.isCustomMainModel }
-    var targetId by rememberSaveable { mutableStateOf(selected?.id) }
-    val target = state.characters.find { it.id == targetId && !it.locked && !it.isCustomMainModel }
-    var editing by rememberSaveable(targetId) { mutableStateOf<BodyPart?>(null) }
-    DisposableEffect(target?.id) { onDispose { onEnd() } }
-
-    Text(
-        if (target == null) text.unavailable else
-            "${text.lockedTo} ${target.displayName(strings)} #${state.characters.indexOf(target) + 1}",
-        color = StudioCyan, style = MaterialTheme.typography.labelMedium
-    )
-    if (selected != null && selected.id != targetId) {
-        OutlinedButton(
-            onClick = {
-                onEnd()
-                targetId = selected.id
-            },
-            modifier = Modifier.fillMaxWidth().testTag("morph_lock_selected")
-        ) { Text(text.lockSelected) }
-    }
-    if (target == null) return
+    var editing by rememberSaveable(target.id) { mutableStateOf<BodyPart?>(null) }
 
     Column(
         Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
@@ -77,7 +56,7 @@ internal fun BodyMorphEditor(
         Text(text.help, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         for (part in BodyPart.entries) {
             val label = text.labels.getValue(part)
-            val value = target.bodyMorphs[part]
+            val value = target.regionalPercent(part)
             val amount = if (value > 0) "+$value%" else "$value%"
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f), color = TextPrimary, style = MaterialTheme.typography.labelLarge)
@@ -108,14 +87,14 @@ internal fun BodyMorphEditor(
                 onEdit(target.id, null, 0, text.reset)
                 onEnd()
             },
-            enabled = target.bodyMorphs.parts.isNotEmpty(),
+            enabled = target.bodyMorphs.parts.isNotEmpty() || !target.bodyPartMorphs.isNeutral(),
             modifier = Modifier.fillMaxWidth().testTag("morph_reset")
         ) { Text(text.reset) }
     }
 
     val part = editing ?: return
     val label = text.labels.getValue(part)
-    var input by rememberSaveable(target.id, part) { mutableStateOf(target.bodyMorphs[part].toString()) }
+    var input by rememberSaveable(target.id, part) { mutableStateOf(target.regionalPercent(part).toString()) }
     val percent = input.toIntOrNull()?.takeIf { it in -100..100 }
     AlertDialog(
         onDismissRequest = { editing = null },

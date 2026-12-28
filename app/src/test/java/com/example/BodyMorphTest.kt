@@ -13,6 +13,7 @@ import com.example.model.BodyPart
 import com.example.model.BodyPartMorphs
 import com.example.model.CharacterEntity
 import com.example.model.RgbColor
+import com.example.model.RendererMode
 import com.example.viewmodel.PoserViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,6 +42,15 @@ class BodyMorphTest {
         for (language in AppLanguage.entries) {
             assertEquals(parts.keys, Localization.forLanguage(language).morph.labels.keys)
         }
+    }
+
+    @Test fun oldRegionalSlidersShareOneDisplayedValue() {
+        val ch = CharacterEntity("saved", bodyMorphs = BodyMorphs().withPart(BodyPart.CHEST, 25),
+            bodyPartMorphs = BodyPartMorphs(chest = .5f, hips = -.3f))
+        assertEquals(75, ch.regionalPercent(BodyPart.CHEST))
+        val edited = ch.copy(bodyPartMorphs = ch.bodyPartMorphs.without(BodyPart.CHEST))
+        assertEquals(25, edited.regionalPercent(BodyPart.CHEST))
+        assertEquals(-30, edited.regionalPercent(BodyPart.HIPS))
     }
 
     @Test fun meshViewCombinesRegionalEditsWithSculptAndClampsOnlyTheResult() {
@@ -157,12 +167,18 @@ class BodyMorphTest {
             fun original() = vm.uiState.value.characters.first { it.id == id }.bodyMorphs
             vm.setBodyMorphs(BodyMorphs(weight = .5f))
             vm.duplicateSelected()
+            val duplicate = vm.uiState.value.selectedCharacter!!.id
+            vm.editBodyPart(id, BodyPart.WAIST, 88, "Waist")
+            assertEquals(0, original()[BodyPart.WAIST])
+            vm.setRendererMode(RendererMode.WASM_MESH)
+            vm.selectMeshCharacter(id)
+            assertEquals(id, vm.uiState.value.selectedCharacter!!.id)
             val before = vm.uiState.value.undoCount
             for (percent in 1..70) vm.editBodyPart(id, BodyPart.WAIST, percent, "Waist")
             vm.endHistoryBatch()
             assertEquals(before + 1, vm.uiState.value.undoCount)
             assertEquals(70, original()[BodyPart.WAIST])
-            assertEquals(0, vm.uiState.value.selectedCharacter!!.bodyMorphs[BodyPart.WAIST])
+            assertEquals(0, vm.uiState.value.characters.first { it.id == duplicate }.bodyMorphs[BodyPart.WAIST])
             vm.undo()
             assertEquals(0, original()[BodyPart.WAIST])
             vm.redo()

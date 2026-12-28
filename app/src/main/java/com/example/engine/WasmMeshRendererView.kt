@@ -103,9 +103,6 @@ data class WasmRendererState(
     val isModelLoading: Boolean = false,
     val loadingModelLabel: String = "",
     val supportsBodyMorphs: Boolean = false,
-    val morphStatus: String = "unlocked",
-    val lockedModelId: String? = null,
-    val selection: Int = 0,
     val timedOut: Boolean = false,
     val error: String? = null
 )
@@ -145,8 +142,8 @@ class WasmRendererController {
 
     private fun jsString(raw: String): String = JSONObject.quote(raw)
 
-    fun addModel(type: CharacterType, resetMorphs: Boolean = true) {
-        eval("window.MagicPoserBridge && window.MagicPoserBridge.addModel(${jsString(type.wasmModelId)}, $resetMorphs);")
+    fun addModel(type: CharacterType, characterId: String) {
+        eval("window.MagicPoserBridge && window.MagicPoserBridge.addModel(${jsString(type.wasmModelId)}, true, ${jsString(characterId)});")
     }
 
     fun changeModel(type: CharacterType) {
@@ -266,8 +263,8 @@ class WasmRendererController {
         eval("window.MagicPoserBridge && window.MagicPoserBridge.setPropScale(${scale.x}, ${scale.y}, ${scale.z});")
     }
 
-    fun duplicate() {
-        eval("window.MagicPoserBridge && window.MagicPoserBridge.duplicate();")
+    fun duplicate(characterId: String?) {
+        eval("window.MagicPoserBridge && window.MagicPoserBridge.duplicate(${characterId?.let(::jsString) ?: "null"});")
     }
 
     fun remove() {
@@ -286,10 +283,6 @@ class WasmRendererController {
         eval("window.MagicPoserBridge && window.MagicPoserBridge.redo();")
     }
 
-    fun lockBodyMorphToSelected(modelId: String) {
-        eval("window.MagicPoserBridge && window.MagicPoserBridge.lockBodyMorphToSelected(${jsString(modelId)});")
-    }
-
     fun setBodyPartMorphValues(values: FloatArray, modelId: String?) {
         val arrayLiteral = values.take(9).joinToString(prefix = "[", postfix = "]") {
             String.format(Locale.US, "%.4f", it.coerceIn(-1f, 1f))
@@ -299,6 +292,7 @@ class WasmRendererController {
     }
 
     fun syncInitialCharacter(
+        characterId: String,
         modelId: String,
         hairId: String,
         bodyColor: RgbColor,
@@ -329,7 +323,7 @@ class WasmRendererController {
             append("[${bodyColor.r},${bodyColor.g},${bodyColor.b}], ")
             append("[${hairColor.r},${hairColor.g},${hairColor.b}], ")
             append(morphJson).append(", ")
-            append(settingsJson)
+            append(settingsJson).append(", ").append(jsString(characterId))
             append(");")
         }
         eval(script)
@@ -412,6 +406,7 @@ fun WasmMeshRendererView(
     controller: WasmRendererController,
     strings: StudioStrings,
     onStateChanged: (WasmRendererState) -> Unit,
+    onSelectCharacter: (String) -> Unit,
     onReady: () -> Unit,
     onFallbackToNative: () -> Unit,
     modifier: Modifier = Modifier
@@ -423,6 +418,7 @@ fun WasmMeshRendererView(
     var pingSeq by remember { mutableIntStateOf(0) }
     var lastPongSeq by remember { mutableIntStateOf(0) }
     val currentOnStateChanged by rememberUpdatedState(onStateChanged)
+    val currentSelectCharacter by rememberUpdatedState(onSelectCharacter)
     val currentOnReady by rememberUpdatedState(onReady)
 
     fun updateState(transform: (WasmRendererState) -> WasmRendererState) {
@@ -568,9 +564,6 @@ fun WasmMeshRendererView(
                                                         loadingDetail = "",
                                                         isModelLoading = false,
                                                         supportsBodyMorphs = obj.optBoolean("supportsBodyMorphs", true),
-                                                        morphStatus = obj.optString("morphStatus", "unlocked"),
-                                                        lockedModelId = obj.optString("targetModelId").takeIf { id -> id.isNotBlank() },
-                                                        selection = obj.optInt("selection", 0),
                                                         timedOut = false,
                                                         error = null
                                                     )
@@ -590,33 +583,8 @@ fun WasmMeshRendererView(
                                             "pong" -> {
                                                 lastPongSeq = maxOf(lastPongSeq, obj.optInt("seq", 0))
                                             }
-                                            "selection" -> {
-                                                updateState {
-                                                    it.copy(
-                                                        selection = obj.optInt("selection", 0),
-                                                        morphStatus = obj.optString("morphStatus", it.morphStatus),
-                                                        lockedModelId = obj.optString("targetModelId").takeIf { id -> id.isNotBlank() }
-                                                            ?: it.lockedModelId,
-                                                        supportsBodyMorphs = obj.optBoolean("supportsBodyMorphs", it.supportsBodyMorphs)
-                                                    )
-                                                }
-                                            }
-                                            "morphLocked" -> {
-                                                updateState {
-                                                    it.copy(
-                                                        morphStatus = "locked",
-                                                        lockedModelId = obj.optString("modelId").takeIf { id -> id.isNotBlank() }
-                                                    )
-                                                }
-                                            }
-                                            "morphStatus" -> {
-                                                updateState {
-                                                    it.copy(
-                                                        morphStatus = obj.optString("morphStatus", "waiting"),
-                                                        lockedModelId = obj.optString("modelId").takeIf { id -> id.isNotBlank() }
-                                                            ?: it.lockedModelId
-                                                    )
-                                                }
+                                            "characterSelected" -> {
+                                                currentSelectCharacter(obj.getString("characterId"))
                                             }
                                             "timeout" -> {
                                                 controller.markReady(false)
